@@ -102,7 +102,8 @@ test('E2E: Hub + Sidecar auth, multi-member sync, idempotency, summary and membe
     powertoolsDataDir: ptDirA,
     pluginDataDir: pluginDataA,
     enableScheduler: false,
-    enableLanUdp: false
+    enableLanUdp: false,
+    enableCdpInline: false
   });
   const sidecarB = await startSidecarServer({
     port: 0,
@@ -110,7 +111,8 @@ test('E2E: Hub + Sidecar auth, multi-member sync, idempotency, summary and membe
     powertoolsDataDir: ptDirB,
     pluginDataDir: pluginDataB,
     enableScheduler: false,
-    enableLanUdp: false
+    enableLanUdp: false,
+    enableCdpInline: false
   });
 
   try {

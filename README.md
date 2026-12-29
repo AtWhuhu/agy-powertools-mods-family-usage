@@ -9,6 +9,7 @@
 - **零外部依赖**：纯 Node.js ≥ 22 ESM（内置 `node:sqlite`、`node:http`、`node:dgram`、`node:crypto`）
 - **完全只读读取 Powertools**：绝不修改 `app.asar`、`agy-powertools/` 或 Powertools 的任何配置与数据库
 - **隐私友好聚合**：固定按 **小时 + 来源 + 模型** 聚合数值，不包含项目路径、对话 ID、报错详情、账号邮箱或任何凭据
+- **原生融入 Powertools 顶栏**：在 Powertools 管理页顶栏 `概览 / 请求 / 错误 / 额度 / 计费 / 设置` 旁边直接挂载 **「家庭组」** 标签页（也可独立打开右侧边栏），不改动 Powertools 本体或 `app.asar`；设 `PTMOD_FU_DISABLE_INLINE=1` 可关闭顶栏挂载。
 - **双模式架构（免服务器 P2P + 可选中心服务）**：
   - **局域网 P2P 模式（默认）**：同一 Wi-Fi / 局域网内填写相同的口令即可通过 **UDP 组播 + 子网广播** 自动发现，采用 **LWW Gossip 接力同步**——即使某台设备关机，其他在线节点也会保留并转交其用量。
   - **中心服务模式（Hub）**：内置 **Node 22 + SQLite（含 Docker）** 与 **Cloudflare Workers + D1** 两套等价后端，适合跨公网 / 异地设备汇总，并附带独立全宽 Web 仪表盘。
@@ -124,10 +125,11 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
 2. **仅写入的私有路径**（位于 `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/`）：
    - `config.json`（成员配置、同步模式、口令与同步状态；POSIX 下权限 `0600`）
    - `lan-mesh.sqlite`（局域网 P2P Gossip 接力缓存的脱敏小时桶）
-3. **注册组件**：
+3. **注册组件与界面挂载**：
    - **1 个 Sidecar**（`sidecars/family-usage/`）：管理面板仅监听 `127.0.0.1` 回环地址，所有 `/api/*` 接口均通过 `timingSafeEqual` 校验会话令牌。
    - **1 个 Skill**（`skills/family-usage/SKILL.md`）：配合 `scripts/cli.mjs` 提供查询与同步能力。
-   - 不注册 Hook，不注入 CDP，全部前端渲染使用安全 DOM API 与 `createElementNS`（无危险 HTML 注入或动态代码执行）。
+   - **Powertools 顶栏「家庭组」标签挂载**：只读本机 `DevToolsActivePort` 并通过严格校验的 `127.0.0.1` 回环 CDP 绑定（`Runtime.addBinding`）挂载纯 DOM 标签页与面板，零令牌暴露、不修改 React 内部子节点、不注入外部脚本。设置环境变量 `PTMOD_FU_DISABLE_INLINE=1` 可完全禁用。
+   - 不注册 Hook，全部前端渲染使用安全 DOM API 与 `createElementNS`（无危险 HTML 注入或动态代码执行）。
 4. **网络范围与鉴权**：
    - **未配置 `FAMILY_TOKEN` 前**，不会开启任何局域网监听或发送任何网络包。
    - **局域网 P2P（`lan` / `both`）**：

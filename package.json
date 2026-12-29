@@ -7,7 +7,7 @@
     "node": ">=22.5.0"
   },
   "scripts": {
-    "test": "node --test test/usage-and-aggregator.test.mjs test/e2e-sync.test.mjs test/lan-p2p.test.mjs",
+    "test": "node --test test/usage-and-aggregator.test.mjs test/e2e-sync.test.mjs test/lan-p2p.test.mjs test/cdp-mount.test.mjs",
     "start:hub": "node server/main.mjs",
     "start:sidecar": "node sidecars/family-usage/main.mjs"
   },

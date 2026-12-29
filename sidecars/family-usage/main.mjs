@@ -12,6 +12,7 @@ import {
   summarizeBuckets
 } from '../../lib/aggregator.mjs';
 import { createConfigStore } from '../../lib/config-store.mjs';
+import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
 import { createLanP2PNode } from '../../lib/lan-p2p.mjs';
 import { createLanMeshStore } from '../../lib/lan-store.mjs';
 import { getPluginDataDir, getPowertoolsDataDir } from '../../lib/paths.mjs';
@@ -102,6 +103,7 @@ export async function startSidecarServer({
   pluginDataDir,
   enableScheduler = true,
   enableLanUdp = true,
+  enableCdpInline = true,
   lanBindHost = '0.0.0.0',
   lanAnnounceIntervalMs = 15000,
   initialSyncDelayMs = 5000,
@@ -122,6 +124,7 @@ export async function startSidecarServer({
   let periodicTimer = null;
   let initialTimer = null;
   let lanNode = null;
+  let cdpMount = null;
   let lanConfigKey = '';
   let lastLocalRefreshMs = 0;
   let disposed = false;
@@ -314,6 +317,215 @@ export async function startSidecarServer({
     periodicTimer.unref?.();
   };
 
+  const getLanStatus = () => {
+    const base = lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] };
+    return { ...base, cdpAttachedCount: cdpMount ? cdpMount.attachedCount() : 0 };
+  };
+
+  const getConfigPayload = () => ({
+    ok: true,
+    version: PLUGIN_VERSION,
+    config: configStore.getPublicConfig(),
+    lan: getLanStatus()
+  });
+
+  const saveConfigPayload = async body => {
+    const patch = { ...(body && typeof body === 'object' ? body : {}) };
+    if (Object.hasOwn(patch, 'hubUrl') && typeof patch.hubUrl === 'string' && patch.hubUrl.trim()) {
+      const normalized = normalizeHubUrl(patch.hubUrl);
+      if (!normalized) {
+        throw Object.assign(
+          new Error('汇总服务地址无效（需以 http:// 或 https:// 开头，且不能包含账号密码）'),
+          { statusCode: 400 }
+        );
+      }
+      patch.hubUrl = normalized;
+    }
+    configStore.update(patch);
+    await reconcileLanNode();
+    resetScheduler();
+    return {
+      ok: true,
+      config: configStore.getPublicConfig(),
+      lan: getLanStatus()
+    };
+  };
+
+  const testConnectionPayload = async body => {
+    const cfg = configStore.get();
+    const hubUrl = typeof body?.hubUrl === 'string' && body.hubUrl.trim() ? body.hubUrl.trim() : cfg.hubUrl;
+    const familyToken = typeof body?.familyToken === 'string' && body.familyToken.trim()
+      ? body.familyToken.trim()
+      : cfg.familyToken;
+    return testHubConnection({ hubUrl, familyToken, fetchImpl });
+  };
+
+  const getLocalPayload = ({ range: preset = 'week', source = 'all' } = {}) => {
+    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs: 0 });
+    const range = resolveDateRange(preset, { oldestTimestampMs: usage.oldestTimestampMs || 0 });
+    const buckets = usage.available ? aggregateRecordsToHourlyBuckets(usage.records) : [];
+    const summary = summarizeBuckets(buckets, {
+      startMs: range.startMs,
+      endMs: range.endMs,
+      source
+    });
+    return {
+      ok: true,
+      version: PLUGIN_VERSION,
+      powertoolsAvailable: usage.available,
+      cacheSource: usage.source,
+      reason: usage.reason,
+      range: { ...range, preset: range.preset },
+      summary,
+      config: configStore.getPublicConfig()
+    };
+  };
+
+  const getFamilyPayload = async ({ range: preset = 'week', source = 'all' } = {}) => {
+    const cfg = configStore.get();
+    const range = resolveDateRange(preset, { oldestTimestampMs: 0 });
+    const startMs = preset === 'all' ? 0 : range.startMs;
+
+    if (cfg.syncMode === 'lan') {
+      if (!cfg.familyToken) {
+        return {
+          ok: true,
+          configured: false,
+          syncMode: 'lan',
+          config: configStore.getPublicConfig(),
+          lan: getLanStatus()
+        };
+      }
+      await reconcileLanNode();
+      try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
+      const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
+      return {
+        ok: true,
+        configured: true,
+        syncMode: 'lan',
+        range,
+        summary,
+        lan: getLanStatus(),
+        config: configStore.getPublicConfig()
+      };
+    }
+
+    if (cfg.syncMode === 'both') {
+      if (!cfg.familyToken) {
+        return {
+          ok: true,
+          configured: false,
+          syncMode: 'both',
+          config: configStore.getPublicConfig(),
+          lan: getLanStatus()
+        };
+      }
+      await reconcileLanNode();
+      try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
+      let summary = null;
+      let warning = '';
+      if (cfg.hubUrl) {
+        try {
+          summary = await fetchFamilySummary({
+            hubUrl: cfg.hubUrl,
+            familyToken: cfg.familyToken,
+            range: range.preset,
+            startMs,
+            endMs: range.endMs,
+            source,
+            fetchImpl
+          });
+        } catch (err) {
+          warning = `中心服务暂不可达，已回退展示局域网汇总 (${err?.message || err})`;
+        }
+      }
+      if (!summary) {
+        summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
+      }
+      return {
+        ok: true,
+        configured: true,
+        syncMode: 'both',
+        warning,
+        range,
+        summary,
+        lan: getLanStatus(),
+        config: configStore.getPublicConfig()
+      };
+    }
+
+    if (!cfg.hubUrl || !cfg.familyToken) {
+      return {
+        ok: true,
+        configured: false,
+        syncMode: 'hub',
+        config: configStore.getPublicConfig()
+      };
+    }
+    const data = await fetchFamilySummary({
+      hubUrl: cfg.hubUrl,
+      familyToken: cfg.familyToken,
+      range: range.preset,
+      startMs,
+      endMs: range.endMs,
+      source,
+      fetchImpl
+    });
+    return {
+      ok: true,
+      configured: true,
+      syncMode: 'hub',
+      range,
+      summary: data,
+      config: configStore.getPublicConfig()
+    };
+  };
+
+  const lanDiscoverPayload = async () => {
+    await reconcileLanNode();
+    if (!lanNode) {
+      throw Object.assign(
+        new Error('请先在「同步设置」中选择局域网 P2P 模式并填写家庭口令'),
+        { statusCode: 400 }
+      );
+    }
+    const result = await lanNode.discoverAndSyncNow();
+    return { ...result, lan: getLanStatus(), config: configStore.getPublicConfig() };
+  };
+
+  const deleteLanMemberPayload = rawMemberId => {
+    const memberId = String(rawMemberId || '').trim().toLowerCase();
+    if (!MEMBER_ID_RE.test(memberId)) {
+      throw Object.assign(new Error('memberId 格式无效'), { statusCode: 400 });
+    }
+    const deleted = meshStore.deleteMember(memberId);
+    return { ok: true, deleted, memberId };
+  };
+
+  const dispatchRpc = async (action, params = {}) => {
+    switch (action) {
+      case 'config': return getConfigPayload();
+      case 'save-config': return saveConfigPayload(params);
+      case 'test-connection': {
+        const res = await testConnectionPayload(params);
+        if (!res.ok) throw new Error(res.error || '连接失败');
+        return res;
+      }
+      case 'local': return getLocalPayload({ range: params.range || 'week', source: params.source || 'all' });
+      case 'family': return getFamilyPayload({ range: params.range || 'week', source: params.source || 'all' });
+      case 'sync': {
+        const res = await performSync();
+        if (!res.ok) throw new Error(res.error || '同步失败');
+        return res;
+      }
+      case 'lan-status': return { ok: true, lan: getLanStatus() };
+      case 'lan-discover': return lanDiscoverPayload();
+      case 'lan-delete-member': return deleteLanMemberPayload(params.memberId);
+      default:
+        throw new Error(`未知操作: ${action}`);
+    }
+  };
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -342,75 +554,35 @@ export async function startSidecarServer({
       }
 
       if (req.method === 'GET' && url.pathname === '/api/config') {
-        sendJson(res, 200, {
-          ok: true,
-          version: PLUGIN_VERSION,
-          config: configStore.getPublicConfig(),
-          lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] }
-        });
+        sendJson(res, 200, getConfigPayload());
         return;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/config') {
         const body = await readJsonBody(req);
-        const patch = { ...body };
-        if (Object.hasOwn(patch, 'hubUrl') && typeof patch.hubUrl === 'string' && patch.hubUrl.trim()) {
-          const normalized = normalizeHubUrl(patch.hubUrl);
-          if (!normalized) {
-            sendJson(res, 400, { ok: false, error: '汇总服务地址无效（需以 http:// 或 https:// 开头，且不能包含账号密码）' });
-            return;
-          }
-          patch.hubUrl = normalized;
-        }
-        configStore.update(patch);
-        await reconcileLanNode();
-        resetScheduler();
-        sendJson(res, 200, {
-          ok: true,
-          config: configStore.getPublicConfig(),
-          lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] }
-        });
+        sendJson(res, 200, await saveConfigPayload(body));
         return;
       }
 
       if (req.method === 'GET' && url.pathname === '/api/lan/status') {
-        sendJson(res, 200, {
-          ok: true,
-          lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] }
-        });
+        sendJson(res, 200, { ok: true, lan: getLanStatus() });
         return;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/lan/discover') {
-        await reconcileLanNode();
-        if (!lanNode) {
-          sendJson(res, 400, { ok: false, error: '请先在「同步设置」中选择局域网 P2P 模式并填写家庭口令' });
-          return;
-        }
-        const result = await lanNode.discoverAndSyncNow();
-        sendJson(res, 200, { ...result, lan: lanNode.getStatus(), config: configStore.getPublicConfig() });
+        sendJson(res, 200, await lanDiscoverPayload());
         return;
       }
 
       if (req.method === 'DELETE' && url.pathname.startsWith('/api/lan/members/')) {
-        const memberId = decodeURIComponent(url.pathname.slice('/api/lan/members/'.length)).trim().toLowerCase();
-        if (!MEMBER_ID_RE.test(memberId)) {
-          sendJson(res, 400, { ok: false, error: 'memberId 格式无效' });
-          return;
-        }
-        const deleted = meshStore.deleteMember(memberId);
-        sendJson(res, 200, { ok: true, deleted, memberId });
+        const memberId = decodeURIComponent(url.pathname.slice('/api/lan/members/'.length));
+        sendJson(res, 200, deleteLanMemberPayload(memberId));
         return;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/test-connection') {
         const body = await readJsonBody(req);
-        const cfg = configStore.get();
-        const hubUrl = typeof body?.hubUrl === 'string' && body.hubUrl.trim() ? body.hubUrl.trim() : cfg.hubUrl;
-        const familyToken = typeof body?.familyToken === 'string' && body.familyToken.trim()
-          ? body.familyToken.trim()
-          : cfg.familyToken;
-        const result = await testHubConnection({ hubUrl, familyToken, fetchImpl });
+        const result = await testConnectionPayload(body);
         sendJson(res, result.ok ? 200 : 400, result);
         return;
       }
@@ -418,133 +590,14 @@ export async function startSidecarServer({
       if (req.method === 'GET' && url.pathname === '/api/local') {
         const preset = url.searchParams.get('range') || 'week';
         const source = url.searchParams.get('source') || 'all';
-        const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs: 0 });
-        const range = resolveDateRange(preset, { oldestTimestampMs: usage.oldestTimestampMs || 0 });
-        const buckets = usage.available ? aggregateRecordsToHourlyBuckets(usage.records) : [];
-        const summary = summarizeBuckets(buckets, {
-          startMs: range.startMs,
-          endMs: range.endMs,
-          source
-        });
-        sendJson(res, 200, {
-          ok: true,
-          version: PLUGIN_VERSION,
-          powertoolsAvailable: usage.available,
-          cacheSource: usage.source,
-          reason: usage.reason,
-          range: { ...range, preset: range.preset },
-          summary,
-          config: configStore.getPublicConfig()
-        });
+        sendJson(res, 200, getLocalPayload({ range: preset, source }));
         return;
       }
 
       if (req.method === 'GET' && url.pathname === '/api/family') {
-        const cfg = configStore.get();
         const preset = url.searchParams.get('range') || 'week';
         const source = url.searchParams.get('source') || 'all';
-        const range = resolveDateRange(preset, { oldestTimestampMs: 0 });
-        const startMs = preset === 'all' ? 0 : range.startMs;
-
-        if (cfg.syncMode === 'lan') {
-          if (!cfg.familyToken) {
-            sendJson(res, 200, {
-              ok: true,
-              configured: false,
-              syncMode: 'lan',
-              config: configStore.getPublicConfig(),
-              lan: { active: false, peers: [], localAddresses: [] }
-            });
-            return;
-          }
-          await reconcileLanNode();
-          try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
-          const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
-          sendJson(res, 200, {
-            ok: true,
-            configured: true,
-            syncMode: 'lan',
-            range,
-            summary,
-            lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] },
-            config: configStore.getPublicConfig()
-          });
-          return;
-        }
-
-        if (cfg.syncMode === 'both') {
-          if (!cfg.familyToken) {
-            sendJson(res, 200, {
-              ok: true,
-              configured: false,
-              syncMode: 'both',
-              config: configStore.getPublicConfig(),
-              lan: { active: false, peers: [], localAddresses: [] }
-            });
-            return;
-          }
-          await reconcileLanNode();
-          try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
-          let summary = null;
-          let warning = '';
-          if (cfg.hubUrl) {
-            try {
-              summary = await fetchFamilySummary({
-                hubUrl: cfg.hubUrl,
-                familyToken: cfg.familyToken,
-                range: range.preset,
-                startMs,
-                endMs: range.endMs,
-                source,
-                fetchImpl
-              });
-            } catch (err) {
-              warning = `中心服务暂不可达，已回退展示局域网汇总 (${err?.message || err})`;
-            }
-          }
-          if (!summary) {
-            summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
-          }
-          sendJson(res, 200, {
-            ok: true,
-            configured: true,
-            syncMode: 'both',
-            warning,
-            range,
-            summary,
-            lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] },
-            config: configStore.getPublicConfig()
-          });
-          return;
-        }
-
-        // hub 模式
-        if (!cfg.hubUrl || !cfg.familyToken) {
-          sendJson(res, 200, {
-            ok: true,
-            configured: false,
-            syncMode: 'hub',
-            config: configStore.getPublicConfig()
-          });
-          return;
-        }
-        const data = await fetchFamilySummary({
-          hubUrl: cfg.hubUrl,
-          familyToken: cfg.familyToken,
-          range: range.preset,
-          startMs,
-          endMs: range.endMs,
-          source,
-          fetchImpl
-        });
-        sendJson(res, 200, {
-          ok: true,
-          configured: true,
-          syncMode: 'hub',
-          range,
-          summary: data,
-          config: configStore.getPublicConfig()
-        });
+        sendJson(res, 200, await getFamilyPayload({ range: preset, source }));
         return;
       }
 
@@ -570,18 +623,32 @@ export async function startSidecarServer({
   const origin = `http://127.0.0.1:${address.port}`;
   await reconcileLanNode();
   resetScheduler();
+  if (enableCdpInline) {
+    cdpMount = startCdpInlineMount({
+      version: PLUGIN_VERSION,
+      onRpc: dispatchRpc,
+      env
+    });
+  }
 
   return {
     origin,
     port: address.port,
     configStore,
     meshStore,
+    dispatchRpc,
     get lanNode() { return lanNode; },
+    get cdpMount() { return cdpMount; },
     performSync,
     async close() {
       disposed = true;
       if (periodicTimer) clearInterval(periodicTimer);
       if (initialTimer) clearTimeout(initialTimer);
+      if (cdpMount) {
+        const curCdp = cdpMount;
+        cdpMount = null;
+        await curCdp.close();
+      }
       if (lanNode) {
         const cur = lanNode;
         lanNode = null;
