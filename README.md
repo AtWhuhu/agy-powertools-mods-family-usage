@@ -130,17 +130,19 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
    - `config.json`（成员配置、同步模式、口令与同步状态；POSIX 下权限 `0600`）
    - `lan-mesh.sqlite`（局域网 P2P Gossip 接力缓存的脱敏小时桶）
    - `native-usage-cache.json`（仅保存已脱敏的原生会话统计数值与文件时间戳缓存）
+   - `update-state.json`（仅记录用户手动触发「一键热更新」时的状态与结果；更新执行期间会临时在系统临时目录暂存校验通过的白名单更新包与独立应用脚本，应用完成后立即清理）
 3. **注册组件与界面挂载**：
    - **1 个 Sidecar**（`sidecars/family-usage/`）：管理面板仅监听 `127.0.0.1` 回环地址，所有 `/api/*` 接口均通过 `timingSafeEqual` 校验会话令牌。
    - **1 个 Skill**（`skills/family-usage/SKILL.md`）：配合 `scripts/cli.mjs` 提供查询与同步能力。
    - **Powertools 顶栏「家庭组」标签挂载**：只读本机 `DevToolsActivePort` 并通过严格校验的 `127.0.0.1` 回环 CDP 绑定（`Runtime.addBinding`）挂载纯 DOM 标签页与面板，零令牌暴露、不修改 React 内部子节点、不注入外部脚本。设置环境变量 `PTMOD_FU_DISABLE_INLINE=1` 可完全禁用。
    - 不注册 Hook，全部前端渲染使用安全 DOM API 与 `createElementNS`（无危险 HTML 注入或动态代码执行）。
 4. **网络范围与鉴权**：
-   - **默认零配置即连**：新装插件默认开启局域网 P2P 模式并使用默认口令 `token`；如需隔离分组或关闭局域网监听，可在「同步设置」中修改口令、清空口令或切换至 `hub` 模式。
+   - **默认零配置即连**：新装插件默认开启局域网 P2P 模式并使用默认口令 `token`；**在公共 Wi-Fi 或不信任网络中，强烈建议前往「同步设置」将默认口令修改为专属私密口令**（或清空口令 / 切换至 `hub` 模式关闭局域网监听）。
    - **局域网 P2P（`lan` / `both`）**：
      - UDP 发现：`239.255.77.77:41234`（组播 `TTL=1`，限本地子网）+ 子网广播，信标仅含昵称/颜色/端口/时间戳/组指纹及 **HMAC-SHA256 签名**，不广播明文口令。
-     - TCP Gossip：`18787`（端口占用时自动回退随机端口），仅开放 `/lan/snapshot` 与 `/lan/gossip`，使用由口令派生的 **SHA-256 Bearer 令牌** 鉴权。
+     - TCP Gossip：`18787`（端口占用时自动回退随机端口），仅开放 `/lan/snapshot`、`/lan/gossip` 与 `/lan/bundle`，使用由口令派生的 **SHA-256 Bearer 令牌** 鉴权。其中 `/lan/bundle` 仅在用户明确点击「一键热更新」时由目标节点按需拉取，并严格校验白名单路径、逐文件 SHA-256 与总清单摘要。
    - **中心服务（`hub` / `both`）**：仅访问用户手动填写的 `Hub URL`（`/api/health`、`/api/sync`、`/api/summary`）。
+   - **手动一键热更新（仅用户点击触发，绝不静默更新）**：无可用局域网新版节点时，仅在用户主动点击「一键热更新」后回退访问 `https://api.github.com` 与 `https://raw.githubusercontent.com` 拉取本仓库（`AtWhuhu/agy-powertools-mods-family-usage`）的白名单源码文件，逐文件及总清单 SHA-256 校验通过后才交由独立进程原子替换；不存在任何静默后台下载或自动执行远端脚本行为。
 5. **绝不上报的字段**：
    - `projectName`、`projectPath`、`conversationId`、`error`、`retryErrors`、`accountEmail`、`deviceId`、Refresh Token 及任何系统钥匙串内容。
 
@@ -167,3 +169,19 @@ bash scripts/uninstall.sh --purge-data
 ## License
 
 [MIT](./LICENSE)
+
+---
+
+## English Summary
+
+**Family Usage for Powertools** (`agy-powertools-mods-family-usage`) is a zero-dependency Node.js 22+ companion plugin that aggregates anonymized hourly usage metrics (requests, tokens, cache hit rate, estimated cost, and shared 5h/weekly quota pool estimates) across family or small-team devices.
+
+- **Install**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1` (Windows) or `bash scripts/install.sh` (macOS/Linux) to copy the plugin side-by-side into `~/.gemini/config/plugins/agy-powertools-mods-family-usage/`. Never modifies `agy-powertools/` or `app.asar`.
+- **Read-only Local Scope**: Reads Powertools caches under `~/.gemini/antigravity/plugin_data/agy-powertools/` read-only (stripping email/name/avatar/tier metadata). If Powertools is absent or empty, falls back read-only to `~/.gemini/antigravity/conversations/*.db` (and CLI DBs) using `immutable=1` / temporary read-only copies.
+- **Private Write Scope**: Writes only to `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/` (`config.json`, `lan-mesh.sqlite`, `native-usage-cache.json`, `update-state.json`).
+- **UI & Components**: Registers 1 token-authenticated `127.0.0.1` Sidecar (listening on `ANTIGRAVITY_SIDECAR_WEB_PORT`) and 1 Skill (`skills/family-usage/SKILL.md`). Optionally mounts a pure-DOM tab into Powertools via loopback-only CDP (`PTMOD_FU_DISABLE_INLINE=1` disables it). Zero hooks, zero `innerHTML`/`eval`, zero keyring/OAuth/Refresh Token access.
+- **Network Disclosure**:
+  - LAN P2P (default, `UDP 41234` multicast `TTL=1` + broadcast HMAC-SHA256 beacons; `TCP 18787` Bearer-auth `/lan/snapshot`, `/lan/gossip`, `/lan/bundle`). Change the default `token` on untrusted or public Wi-Fi.
+  - Optional Hub mode contacts only the user-configured `Hub URL`.
+  - Explicit user-click one-click update (never silent) fetches allowlisted code paths from a newer LAN peer or falls back to `https://api.github.com` and `https://raw.githubusercontent.com` (`AtWhuhu/agy-powertools-mods-family-usage`) with strict per-file and manifest SHA-256 verification.
+- **Uninstall**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -PurgeData` (Windows) or `bash scripts/uninstall.sh --purge-data` (macOS/Linux).
