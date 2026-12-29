@@ -23,6 +23,14 @@ foreach ($f in $RuntimeFiles) {
   }
 }
 
+$TargetSidecarJson = Join-Path $TargetDir "sidecars\family-usage\sidecar.json"
+$HadRunningSidecar = Test-Path $TargetSidecarJson
+if ($HadRunningSidecar) {
+  # 触发 Antigravity sidecar_manager 监听停止旧 Sidecar 进程，确保升级后自动加载新代码
+  Remove-Item -Path $TargetSidecarJson -Force
+  Start-Sleep -Milliseconds 1500
+}
+
 $RuntimeDirs = @("assets", "lib", "sidecars", "skills")
 foreach ($d in $RuntimeDirs) {
   $src = Join-Path $RepoRoot $d

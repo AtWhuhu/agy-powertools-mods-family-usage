@@ -3,7 +3,9 @@
   "args": [
     "main.mjs"
   ],
-  "env": {},
+  "env": {
+    "PTMOD_FU_VERSION": "1.0.1"
+  },
   "restart_policy": "always",
   "display_name": "Family Usage",
   "description": "Read-only Powertools usage monitor and family group usage aggregation dashboard.",

@@ -12,7 +12,12 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TARGET_DIR="${HOME}/.gemini/config/plugins/${PLUGIN_ID}"
 
 mkdir -p "$TARGET_DIR"
-find "$TARGET_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+TARGET_SIDECAR_JSON="${TARGET_DIR}/sidecars/family-usage/sidecar.json"
+if [[ -f "$TARGET_SIDECAR_JSON" ]]; then
+  rm -f "$TARGET_SIDECAR_JSON"
+  sleep 1.5
+fi
 
 for f in plugin.json package.json LICENSE README.md; do
   if [[ -f "${REPO_ROOT}/${f}" ]]; then
@@ -22,7 +27,8 @@ done
 
 for d in assets lib sidecars skills; do
   if [[ -d "${REPO_ROOT}/${d}" ]]; then
-    cp -R "${REPO_ROOT}/${d}" "${TARGET_DIR}/${d}"
+    mkdir -p "${TARGET_DIR}/${d}"
+    cp -R "${REPO_ROOT}/${d}/." "${TARGET_DIR}/${d}/"
   fi
 done
 
