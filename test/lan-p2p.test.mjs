@@ -334,6 +334,18 @@ test('Regression: performSync before setting familyToken does not stick syncInFl
     assert.equal(fam.summary.totals.memberCount, 1);
     assert.equal(fam.summary.members[0].memberId, 'zero-cache-peer');
     assert.equal(fam.summary.members[0].requests, 0);
+    assert.equal(fam.updateNotice.available, false);
+
+    // 模拟组内其他成员已升级至 1.9.0，应自动检测并透出 updateNotice
+    s.meshStore.upsertLocalMember(
+      { memberId: 'upgraded-peer', memberName: 'UpgradedPeer', memberColor: '#3b82f6', pluginVersion: '1.9.0' },
+      [],
+      Date.now()
+    );
+    const famWithUpdate = await s.dispatchRpc('family', { range: '24h', source: 'all' });
+    assert.equal(famWithUpdate.updateNotice.available, true);
+    assert.equal(famWithUpdate.updateNotice.latestVersion, '1.9.0');
+    assert.deepEqual(famWithUpdate.updateNotice.fromMembers, ['UpgradedPeer']);
   } finally {
     await s.close();
     rmSync(root, { recursive: true, force: true });

@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   HOUR_MS,
   aggregateRecordsToHourlyBuckets,
+  compareSemver,
+  detectNewerPeerVersion,
   resolveDateRange,
   summarizeBuckets,
   summarizeFamily,
@@ -180,4 +182,28 @@ test('validateSyncPayload enforces schema, memberId format, and bucket sanitizat
   assert.equal(good.value.buckets.length, 1);
   assert.equal(good.value.buckets[0].hourMs, hour);
   assert.equal(good.value.buckets[0].requests, 5);
+});
+
+test('compareSemver and detectNewerPeerVersion find highest peer version cleanly', () => {
+  assert.equal(compareSemver('1.0.2', '1.0.1'), 1);
+  assert.equal(compareSemver('v1.2.0', '1.1.9'), 1);
+  assert.equal(compareSemver('1.0.2', '1.0.2'), 0);
+  assert.equal(compareSemver('1.0.1', '1.0.2'), -1);
+  assert.equal(compareSemver('invalid', '1.0.0'), null);
+
+  const none = detectNewerPeerVersion('1.0.3', [
+    { memberId: 'a', memberName: 'Alice', pluginVersion: '1.0.2' },
+    { memberId: 'b', memberName: 'Bob', pluginVersion: '1.0.3' }
+  ]);
+  assert.equal(none.available, false);
+
+  const found = detectNewerPeerVersion('1.0.2', [
+    { memberId: 'a', memberName: 'Alice', pluginVersion: '1.0.3' },
+    { memberId: 'b', memberName: 'Bob', pluginVersion: '1.1.0' },
+    { memberId: 'c', memberName: 'Carol', pluginVersion: '1.1.0' }
+  ]);
+  assert.equal(found.available, true);
+  assert.equal(found.latestVersion, '1.1.0');
+  assert.deepEqual(found.fromMembers, ['Bob', 'Carol']);
+  assert.match(found.upgradePrompt, /v1\.1\.0/);
 });

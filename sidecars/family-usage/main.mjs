@@ -8,6 +8,7 @@ import {
   DAY_MS,
   MEMBER_ID_RE,
   aggregateRecordsToHourlyBuckets,
+  detectNewerPeerVersion,
   resolveDateRange,
   summarizeBuckets
 } from '../../lib/aggregator.mjs';
@@ -352,7 +353,8 @@ export async function startSidecarServer({
     ok: true,
     version: PLUGIN_VERSION,
     config: configStore.getPublicConfig(),
-    lan: getLanStatus()
+    lan: getLanStatus(),
+    updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, meshStore.exportSnapshot().members)
   });
 
   const saveConfigPayload = async body => {
@@ -432,6 +434,7 @@ export async function startSidecarServer({
         range,
         summary,
         lan: getLanStatus(),
+        updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
       };
     }
@@ -476,6 +479,7 @@ export async function startSidecarServer({
         range,
         summary,
         lan: getLanStatus(),
+        updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
       };
     }
@@ -503,6 +507,7 @@ export async function startSidecarServer({
       syncMode: 'hub',
       range,
       summary: data,
+      updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, data?.members || []),
       config: configStore.getPublicConfig()
     };
   };

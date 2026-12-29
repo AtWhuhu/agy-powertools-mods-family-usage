@@ -159,6 +159,22 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       border-color: rgba(34, 197, 94, 0.45);
       color: var(--success, #4ade80);
     }
+    .ptmod-fu-update {
+      border: 1px solid rgba(236, 72, 153, 0.42);
+      background: rgba(236, 72, 153, 0.1);
+      border-radius: 10px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    a.ptmod-fu-btn {
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
     .ptmod-fu-kpi-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -474,6 +490,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       let currentSource = 'all';
       let memberSort = 'totalTokens';
       let currentConfig = null;
+      let dismissedUpdateVersion = '';
       let selectedColor = '#ec4899';
       let busySync = false;
 
@@ -890,10 +907,50 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
             }
           };
 
+          const buildUpdateBanner = (noticeData, rerenderFn) => {
+            if (!noticeData || !noticeData.available || !noticeData.latestVersion) return null;
+            if (dismissedUpdateVersion === noticeData.latestVersion) return null;
+            const box = el('div', 'ptmod-fu-update');
+            const fromText = Array.isArray(noticeData.fromMembers) && noticeData.fromMembers.length
+              ? ('，来自 ' + noticeData.fromMembers.join(' / '))
+              : '';
+            box.appendChild(el('span', '', '发现组内新版本 v' + noticeData.latestVersion + '（当前 v' + noticeData.currentVersion + fromText + '）'));
+            const acts = el('div', 'ptmod-fu-actions');
+            const copyBtn = el('button', 'ptmod-fu-btn ptmod-fu-btn-primary', '复制升级指令');
+            copyBtn.type = 'button';
+            copyBtn.addEventListener('click', async () => {
+              try {
+                await navigator.clipboard.writeText(noticeData.upgradePrompt || '');
+                showNotice('已复制升级指令，粘贴发给 Antigravity 即可自动升级。', 'ok');
+              } catch {
+                showNotice('复制失败，请打开仓库拉取新版后运行 install 脚本。', 'error');
+              }
+            });
+            acts.appendChild(copyBtn);
+            if (typeof noticeData.repoUrl === 'string' && /^https:\\/\\//i.test(noticeData.repoUrl)) {
+              const link = el('a', 'ptmod-fu-btn', '打开仓库');
+              link.href = noticeData.repoUrl;
+              link.target = '_blank';
+              link.rel = 'noopener noreferrer';
+              acts.appendChild(link);
+            }
+            const dismissBtn = el('button', 'ptmod-fu-btn', '忽略');
+            dismissBtn.type = 'button';
+            dismissBtn.addEventListener('click', () => {
+              dismissedUpdateVersion = noticeData.latestVersion;
+              rerenderFn();
+            });
+            acts.appendChild(dismissBtn);
+            box.appendChild(acts);
+            return box;
+          };
+
           const renderContent = () => {
             clear(familyPanel);
             const wrap = el('div', 'ptmod-fu-app');
             wrap.style.gap = '10px';
+            const upd = buildUpdateBanner(res.updateNotice, renderContent);
+            if (upd) wrap.appendChild(upd);
             if (res.lan) wrap.appendChild(buildLanCard(res.lan, onDiscover));
             wrap.appendChild(buildKpiGrid(summary.totals || {}, summary.sparkline || []));
             wrap.appendChild(buildMemberCard(summary.members || [], renderContent));
