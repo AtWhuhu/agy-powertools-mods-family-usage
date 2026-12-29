@@ -47,9 +47,9 @@ async function main() {
   const source = typeof flags.source === 'string' ? flags.source : 'all';
 
   if (cmd === 'local') {
-    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs: 0 });
+    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs: 0 });
     if (!usage.available) {
-      console.error(JSON.stringify({ ok: false, error: `未找到 Powertools 用量缓存: ${usage.reason}` }));
+      console.error(JSON.stringify({ ok: false, error: `未找到本机用量数据: ${usage.reason}` }));
       process.exit(1);
     }
     const range = resolveDateRange(rangePreset, { oldestTimestampMs: usage.oldestTimestampMs || 0 });
@@ -74,9 +74,9 @@ async function main() {
       process.exit(1);
     }
     const sinceMs = Date.now() - cfg.syncLookbackDays * DAY_MS;
-    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs });
+    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs });
     if (!usage.available) {
-      console.error(JSON.stringify({ ok: false, error: `未找到 Powertools 用量缓存: ${usage.reason}` }));
+      console.error(JSON.stringify({ ok: false, error: `未找到本机用量数据: ${usage.reason}` }));
       process.exit(1);
     }
     const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
@@ -163,7 +163,7 @@ async function main() {
       const meshStore = createLanMeshStore({ dataDir });
       try {
         const sinceMs = Date.now() - cfg.syncLookbackDays * DAY_MS;
-        const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs });
+        const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs });
         if (usage.available) {
           const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
           meshStore.upsertLocalMember(

@@ -101,6 +101,8 @@ export async function startSidecarServer({
   token = String(process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || process.env.FAMILY_USAGE_UI_TOKEN || '').trim(),
   home = homedir(),
   powertoolsDataDir,
+  antigravityDataDir,
+  antigravityCliDataDir,
   pluginDataDir,
   enableScheduler = true,
   enableLanUdp = true,
@@ -137,9 +139,16 @@ export async function startSidecarServer({
     }
     const cfg = configStore.get();
     const sinceMs = now - cfg.syncLookbackDays * DAY_MS;
-    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs });
+    const usage = readPowertoolsUsage({
+      home,
+      powertoolsDataDir: ptDir,
+      antigravityDataDir,
+      antigravityCliDataDir,
+      nativeCacheDir: dataDir,
+      sinceMs
+    });
     if (!usage.available) {
-      // 即使本机尚未生成 Powertools 缓存，也登记自身到成员列表（0 次请求），避免在线节点在排行里消失
+      // 即使本机尚未生成任何用量数据，也登记自身到成员列表（0 次请求），避免在线节点在排行里消失
       meshStore.upsertLocalMember(
         {
           memberId: cfg.memberId,
@@ -151,7 +160,7 @@ export async function startSidecarServer({
         now
       );
       lastLocalRefreshMs = now;
-      return { available: false, reason: usage.reason, buckets: [] };
+      return { available: false, source: 'none', reason: usage.reason, buckets: [] };
     }
     const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
     meshStore.upsertLocalMember(
@@ -165,7 +174,7 @@ export async function startSidecarServer({
       now
     );
     lastLocalRefreshMs = now;
-    return { available: true, buckets };
+    return { available: true, source: usage.source, buckets };
   };
 
   const reconcileLanNode = async () => {
@@ -238,9 +247,9 @@ export async function startSidecarServer({
         const warnings = [];
         if (!local.available) {
           if (!useLan) {
-            throw new Error(`暂未读取到 Powertools 用量缓存 (${local.reason})`);
+            throw new Error(`暂未读取到本机用量数据 (${local.reason})`);
           }
-          warnings.push(`暂未读取到本机 Powertools 用量缓存 (${local.reason})`);
+          warnings.push(`暂未读取到本机用量数据 (${local.reason})`);
         }
         const buckets = local.buckets || [];
         const now = Date.now();
@@ -297,6 +306,7 @@ export async function startSidecarServer({
         return {
           ok: true,
           syncMode: cfg.syncMode,
+          dataSource: local.source || 'none',
           accepted,
           buckets: buckets.length,
           peersSynced,
@@ -394,7 +404,14 @@ export async function startSidecarServer({
   };
 
   const getLocalPayload = ({ range: preset = 'week', source = 'all' } = {}) => {
-    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs: 0 });
+    const usage = readPowertoolsUsage({
+      home,
+      powertoolsDataDir: ptDir,
+      antigravityDataDir,
+      antigravityCliDataDir,
+      nativeCacheDir: dataDir,
+      sinceMs: 0
+    });
     const range = resolveDateRange(preset, { oldestTimestampMs: usage.oldestTimestampMs || 0 });
     const buckets = usage.available ? aggregateRecordsToHourlyBuckets(usage.records) : [];
     const summary = summarizeBuckets(buckets, {

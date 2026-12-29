@@ -1,0 +1,290 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { hostname, tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createConfigStore, generateAnonymousName } from '../lib/config-store.mjs';
+import { readNativeAntigravityUsage } from '../lib/native-usage-reader.mjs';
+import { readPowertoolsUsage } from '../lib/usage-reader.mjs';
+
+const { DatabaseSync } = process.getBuiltinModule?.('node:sqlite')
+  || createRequire(import.meta.url)('node:sqlite');
+
+function encodeVarint(num) {
+  let n = BigInt(num);
+  const bytes = [];
+  do {
+    let byte = Number(n & 0x7fn);
+    n >>= 7n;
+    if (n > 0n) byte |= 0x80;
+    bytes.push(byte);
+  } while (n > 0n);
+  return Buffer.from(bytes);
+}
+
+function pbVarint(fieldNum, value) {
+  return Buffer.concat([encodeVarint((fieldNum << 3) | 0), encodeVarint(value)]);
+}
+
+function pbBytes(fieldNum, buf) {
+  const data = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+  return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(data.length), data]);
+}
+
+function pbTimestamp(ms) {
+  const sec = Math.floor(ms / 1000);
+  const nanos = Math.round((ms - sec * 1000) * 1e6);
+  return Buffer.concat([pbVarint(1, sec), pbVarint(2, nanos)]);
+}
+
+function pbUsage({ modelEnum = 0, input = 0, output = 0, cacheRead = 0, thinking = 0, response = 0, requestId = '' }) {
+  const parts = [];
+  if (modelEnum) parts.push(pbVarint(1, modelEnum));
+  if (input) parts.push(pbVarint(2, input));
+  if (output) parts.push(pbVarint(3, output));
+  if (cacheRead) parts.push(pbVarint(5, cacheRead));
+  if (requestId) parts.push(pbBytes(7, requestId));
+  if (thinking) parts.push(pbVarint(9, thinking));
+  if (response) parts.push(pbVarint(10, response));
+  return Buffer.concat(parts);
+}
+
+function pbGeneration({ executionId, stepIndices, modelEnum, modelName, responseModel, input, output, cacheRead, thinking, requestId, error = '', retries = 0 }) {
+  const chatParts = [];
+  if (modelEnum) chatParts.push(pbVarint(3, modelEnum));
+  chatParts.push(pbBytes(4, pbUsage({ input, output, cacheRead, thinking })));
+  if (retries > 0) chatParts.push(pbVarint(14, retries));
+  if (responseModel) chatParts.push(pbBytes(19, responseModel));
+  if (requestId) {
+    chatParts.push(pbBytes(20, Buffer.concat([pbBytes(1, 'request_id'), pbBytes(2, requestId)])));
+  }
+  if (modelName) chatParts.push(pbBytes(21, modelName));
+
+  const parts = [pbBytes(1, Buffer.concat(chatParts))];
+  for (const idx of stepIndices) parts.push(pbVarint(2, idx));
+  if (executionId) parts.push(pbBytes(4, executionId));
+  if (error) parts.push(pbBytes(5, error));
+  return Buffer.concat(parts);
+}
+
+function seedNativeConversationDb(convDir, convId, nowMs) {
+  mkdirSync(convDir, { recursive: true });
+  const dbPath = join(convDir, `${convId}.db`);
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+    CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+  `);
+
+  const insertGen = db.prepare('INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)');
+  const g0 = pbGeneration({
+    executionId: 'exec-0',
+    stepIndices: [1],
+    modelEnum: 1532,
+    modelName: 'Gemini Neon (High)',
+    responseModel: 'gemini-4-neon',
+    input: 100_000,
+    cacheRead: 900_000,
+    output: 50_000,
+    thinking: 10_000,
+    requestId: 'req-native-1',
+    retries: 2
+  });
+  insertGen.run(0, g0, g0.length);
+
+  const g1 = pbGeneration({
+    executionId: 'exec-1',
+    stepIndices: [2],
+    modelEnum: 1525,
+    modelName: 'Gemini Hydrogen (High)',
+    input: 20_000,
+    cacheRead: 0,
+    output: 0,
+    requestId: 'req-native-2',
+    error: 'secret server error message'
+  });
+  insertGen.run(1, g1, g1.length);
+
+  const insertStep = db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)');
+  insertStep.run(1, 15, 3, pbBytes(1, pbTimestamp(nowMs - 20 * 60 * 1000)), Buffer.alloc(0));
+  insertStep.run(2, 15, 3, pbBytes(1, pbTimestamp(nowMs - 10 * 60 * 1000)), Buffer.alloc(0));
+
+  // Checkpoint step_type=23 记录未出现在 gen_metadata 中的压缩 LLM 用量（field 9）
+  const cpMeta = Buffer.concat([
+    pbBytes(1, pbTimestamp(nowMs - 5 * 60 * 1000)),
+    pbBytes(9, pbUsage({ modelEnum: 1532, input: 10_000, cacheRead: 40_000, output: 5_000, requestId: 'req-cp-1' }))
+  ]);
+  insertStep.run(3, 23, 3, cpMeta, Buffer.alloc(0));
+
+  // 写入含敏感路径的 metadata，验证绝不会出现在输出或缓存中
+  db.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run(
+    'main',
+    pbBytes(7, 'file:///C:/Users/secret-person/private-repo')
+  );
+  db.close();
+  return dbPath;
+}
+
+function seedPowertoolsArchive(ptDir, events) {
+  mkdirSync(ptDir, { recursive: true });
+  const dbPath = join(ptDir, 'usage-history-cache.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE archive_events (
+      conversation_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      timestamp_ms INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      PRIMARY KEY (conversation_id, id)
+    );
+  `);
+  const insert = db.prepare('INSERT INTO archive_events (conversation_id, id, timestamp_ms, source, payload) VALUES (?, ?, ?, ?, ?)');
+  for (const ev of events) {
+    insert.run(ev.conversationId, ev.id, ev.timestampMs, ev.source || 'app', JSON.stringify(ev));
+  }
+  db.close();
+}
+
+test('native Antigravity DB reader parses generations + checkpoints, caches incrementally, and strips private data', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fu-native-'));
+  const convDir = join(root, '.gemini', 'antigravity', 'conversations');
+  const emptyPt = join(root, 'empty-pt');
+  const cacheDir = join(root, 'cache');
+  mkdirSync(emptyPt, { recursive: true });
+  mkdirSync(cacheDir, { recursive: true });
+
+  const now = Date.now();
+  seedNativeConversationDb(convDir, 'conv-secret-xyz', now);
+
+  try {
+    const res1 = readNativeAntigravityUsage({ home: root, nativeCacheDir: cacheDir, sinceMs: 0 });
+    assert.equal(res1.available, true);
+    assert.equal(res1.dbCount, 1);
+    assert.equal(res1.events.length, 3);
+
+    const cacheFile = join(cacheDir, 'native-usage-cache.json');
+    assert.equal(existsSync(cacheFile), true);
+    const cacheRaw = readFileSync(cacheFile, 'utf8');
+    assert.equal(cacheRaw.includes('private-repo'), false);
+    assert.equal(cacheRaw.includes('secret server error'), false);
+
+    // 第二次读取应直接命中缓存，结果一致
+    const res2 = readNativeAntigravityUsage({ home: root, nativeCacheDir: cacheDir, sinceMs: 0 });
+    assert.equal(res2.events.length, 3);
+
+    // readPowertoolsUsage 在无 Powertools 缓存时自动兜底到 antigravity-native
+    const usage = readPowertoolsUsage({
+      home: root,
+      powertoolsDataDir: emptyPt,
+      nativeCacheDir: cacheDir,
+      sinceMs: 0
+    });
+    assert.equal(usage.available, true);
+    assert.equal(usage.source, 'antigravity-native');
+    assert.equal(usage.records.length, 3);
+
+    const neon = usage.records.find(r => r.modelId === 'gemini-neon' && r.retries === 2);
+    assert.ok(neon);
+    assert.equal(neon.status, 'success');
+    assert.equal(neon.inputTokens, 100_000);
+    assert.equal(neon.cacheReadTokens, 900_000);
+    assert.equal(neon.outputTokens, 50_000);
+    assert.equal('conversationId' in neon, false);
+    assert.equal('error' in neon, false);
+
+    const errRec = usage.records.find(r => r.modelId === 'gemini-hydrogen');
+    assert.ok(errRec);
+    assert.equal(errRec.status, 'error');
+
+    const cpRec = usage.records.find(r => r.inputTokens === 10_000 && r.outputTokens === 5_000);
+    assert.ok(cpRec);
+    assert.equal(cpRec.modelId, 'gemini-neon');
+
+    // 当 Powertools 缓存存在且非空时，优先使用 Powertools 缓存
+    const populatedPt = join(root, 'pt-populated');
+    seedPowertoolsArchive(populatedPt, [{
+      conversationId: 'c-pt',
+      id: 'pt-1',
+      source: 'app',
+      model: 'Gemini Neon (High)',
+      timestampMs: now - 1000,
+      inputTokens: 1000,
+      cacheReadTokens: 2000,
+      outputTokens: 300,
+      status: 'success',
+      retries: 0
+    }]);
+    const preferred = readPowertoolsUsage({
+      home: root,
+      powertoolsDataDir: populatedPt,
+      nativeCacheDir: cacheDir,
+      sinceMs: 0
+    });
+    assert.equal(preferred.available, true);
+    assert.equal(preferred.source, 'sqlite-archive');
+    assert.equal(preferred.records.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('config-store defaults to anonymous name, migrates legacy OS identity, and keeps custom names', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fu-anon-'));
+  try {
+    let osUser = '';
+    let osHost = '';
+    try { osUser = userInfo().username || ''; } catch { /* ignore */ }
+    try { osHost = hostname() || ''; } catch { /* ignore */ }
+
+    // 1. 新装配置默认匿名代号，不等于用户名或计算机名
+    const freshDir = join(root, 'fresh');
+    const freshStore = createConfigStore({ dataDir: freshDir });
+    const freshCfg = freshStore.getPublicConfig();
+    assert.match(freshCfg.memberName, /^匿名-[0-9a-f]{4}$/);
+    assert.equal(freshCfg.nameCustomized, false);
+    if (osUser) assert.notEqual(freshCfg.memberName.toLowerCase(), osUser.toLowerCase());
+    if (osHost) assert.notEqual(freshCfg.memberName.toLowerCase(), osHost.toLowerCase());
+    assert.match(generateAnonymousName('member-5f7236c2'), /^匿名-5f72$/);
+
+    // 2. 旧配置若存的是操作系统用户名或计算机名，且没有 nameCustomized 字段，应自动匿名迁移
+    const legacyDir = join(root, 'legacy-os');
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(join(legacyDir, 'config.json'), JSON.stringify({
+      memberId: 'member-abcd1234',
+      memberName: osUser || osHost || 'legacy-user',
+      memberColor: '#ec4899',
+      syncMode: 'lan',
+      familyToken: 'token'
+    }), 'utf8');
+    const migratedStore = createConfigStore({ dataDir: legacyDir });
+    const migrated = migratedStore.getPublicConfig();
+    if (osUser || osHost) {
+      assert.equal(migrated.memberName, '匿名-abcd');
+      assert.equal(migrated.nameCustomized, false);
+    }
+
+    // 3. 用户自定义昵称在迁移时必须原样保留
+    const customDir = join(root, 'custom');
+    mkdirSync(customDir, { recursive: true });
+    writeFileSync(join(customDir, 'config.json'), JSON.stringify({
+      memberId: 'member-11223344',
+      memberName: 'AliceCustomNick',
+      memberColor: '#3b82f6',
+      syncMode: 'lan',
+      familyToken: 'token'
+    }), 'utf8');
+    const customStore = createConfigStore({ dataDir: customDir });
+    assert.equal(customStore.getPublicConfig().memberName, 'AliceCustomNick');
+    assert.equal(customStore.getPublicConfig().nameCustomized, true);
+
+    // 4. randomizeAnonymousName 刷新匿名代号并重置 nameCustomized
+    customStore.update({ randomizeAnonymousName: true });
+    assert.match(customStore.getPublicConfig().memberName, /^匿名-[0-9a-f]{4}$/);
+    assert.equal(customStore.getPublicConfig().nameCustomized, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

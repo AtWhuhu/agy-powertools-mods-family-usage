@@ -300,6 +300,23 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       gap: 6px;
       min-width: 0;
     }
+    .ptmod-fu-self-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 5px;
+      border-radius: 999px;
+      font-size: 9px;
+      line-height: 1.3;
+      background: var(--ptmod-fu-accent-soft);
+      color: var(--ptmod-fu-accent);
+      font-weight: var(--agy-fw-medium, 500);
+      flex-shrink: 0;
+    }
+    .ptmod-fu-input-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
     .ptmod-fu-rank {
       font-size: 10px;
       color: var(--muted-foreground, #a39e93);
@@ -741,7 +758,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
         return card;
       }
 
-      function buildMemberCard(members, rerender) {
+      function buildMemberCard(members, rerender, selfMemberId) {
         const card = el('div', 'ptmod-fu-card');
         const head = el('div', 'ptmod-fu-card-head');
         head.appendChild(el('span', 'ptmod-fu-card-title', '成员排行'));
@@ -776,6 +793,9 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           swatch.style.background = m.memberColor || '#ec4899';
           left.appendChild(swatch);
           left.appendChild(el('span', 'ptmod-fu-name', m.memberName || m.memberId));
+          if (selfMemberId && m.memberId === selfMemberId) {
+            left.appendChild(el('span', 'ptmod-fu-self-tag', '我'));
+          }
           left.appendChild(el('span', 'ptmod-fu-meta', fmtRelative(m.lastSyncedAtMs)));
           top.appendChild(left);
 
@@ -953,7 +973,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
             if (upd) wrap.appendChild(upd);
             if (res.lan) wrap.appendChild(buildLanCard(res.lan, onDiscover));
             wrap.appendChild(buildKpiGrid(summary.totals || {}, summary.sparkline || []));
-            wrap.appendChild(buildMemberCard(summary.members || [], renderContent));
+            wrap.appendChild(buildMemberCard(summary.members || [], renderContent, res.config?.memberId));
             wrap.appendChild(buildModelsCard(summary.models || []));
             familyPanel.appendChild(wrap);
           };
@@ -975,7 +995,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           rangeText.textContent = fmtDateRange(res.range);
           if (!res.powertoolsAvailable) {
             const card = el('div', 'ptmod-fu-card');
-            card.appendChild(el('div', 'ptmod-fu-empty', '未检测到本机 Agy Powertools 用量缓存（' + (res.reason || 'unknown') + '）。'));
+            card.appendChild(el('div', 'ptmod-fu-empty', '未检测到本机用量数据（未找到 Powertools 缓存或 Antigravity 会话记录：' + (res.reason || 'unknown') + '）。'));
             localPanel.appendChild(card);
             return;
           }
@@ -983,6 +1003,9 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           syncSourceOptions(summary.sources || []);
           const wrap = el('div', 'ptmod-fu-app');
           wrap.style.gap = '10px';
+          if (res.cacheSource === 'antigravity-native') {
+            wrap.appendChild(el('div', 'ptmod-fu-meta', '数据源：Antigravity 原生会话直读（无需安装 Powertools）'));
+          }
           wrap.appendChild(buildKpiGrid(summary, summary.sparkline || []));
           wrap.appendChild(buildModelsCard(summary.models || []));
           localPanel.appendChild(wrap);
@@ -1022,13 +1045,25 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           form.appendChild(fMode);
 
           const fName = el('div', 'ptmod-fu-field');
-          fName.appendChild(el('label', 'ptmod-fu-label', '成员昵称（展示在排行榜）'));
+          fName.appendChild(el('label', 'ptmod-fu-label', '成员昵称（默认匿名代号，不读取用户名/计算机名）'));
+          const nameRow = el('div', 'ptmod-fu-input-row');
           const nameInput = el('input', 'ptmod-fu-input');
           nameInput.type = 'text';
           nameInput.maxLength = 32;
           nameInput.value = cfg.memberName || '';
           nameInput.required = true;
-          fName.appendChild(nameInput);
+          const rollNameBtn = el('button', 'ptmod-fu-btn', '随机匿名');
+          rollNameBtn.type = 'button';
+          let rolledAnonymous = false;
+          rollNameBtn.addEventListener('click', () => {
+            const hex = Math.floor(Math.random() * 0x10000).toString(16).padStart(4, '0');
+            nameInput.value = '匿名-' + hex;
+            rolledAnonymous = true;
+          });
+          nameInput.addEventListener('input', () => { rolledAnonymous = false; });
+          nameRow.appendChild(nameInput);
+          nameRow.appendChild(rollNameBtn);
+          fName.appendChild(nameRow);
           form.appendChild(fName);
 
           const fId = el('div', 'ptmod-fu-field');
@@ -1209,6 +1244,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
                 syncIntervalMinutes: Number(intInput.value) || 5,
                 syncLookbackDays: Number(daysInput.value) || 30
               };
+              if (rolledAnonymous) payload.nameCustomized = false;
               if (tokenInput.value.trim()) payload.familyToken = tokenInput.value.trim();
               const saved = await api('/api/config', { method: 'POST', body: payload });
               updateStatusDot(saved.config);
@@ -1226,7 +1262,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
 
           card.appendChild(form);
           card.appendChild(el('div', 'ptmod-fu-privacy',
-            '隐私说明：仅只读读取 Powertools 本地缓存并按「小时 + 来源 + 模型」聚合数值；局域网 UDP 仅广播 HMAC 签名与组指纹（不发口令明文），HTTP 仅开放经口令派生令牌鉴权的聚合快照接口。绝不包含项目路径、对话 ID、报错详情、账号邮箱或任何凭据。'
+            '隐私说明：优先只读读取 Powertools 本地缓存，未安装 Powertools 时自动只读兜底 Antigravity 原生会话库（conversations/*.db）；仅按「小时 + 来源 + 模型」聚合数值。成员昵称默认匿名代号，绝不读取用户名/计算机名；局域网 UDP 仅广播 HMAC 签名与组指纹（不发口令明文），HTTP 仅开放经口令派生令牌鉴权的聚合快照接口。绝不包含项目路径、对话 ID、报错详情、账号邮箱或任何凭据。'
           ));
           settingsPanel.appendChild(card);
         } catch (err) {

@@ -221,8 +221,8 @@ test('Sidecar LAN P2P E2E: /api/config, /api/family, /api/sync, /api/lan/status,
   const scToken1 = 'sc-1';
   const scToken2 = 'sc-2';
 
-  const s1 = await startSidecarServer({ port: 0, token: scToken1, powertoolsDataDir: pt1, pluginDataDir: data1, enableScheduler: false, enableLanUdp: false, enableCdpInline: false, lanBindHost: '127.0.0.1' });
-  const s2 = await startSidecarServer({ port: 0, token: scToken2, powertoolsDataDir: pt2, pluginDataDir: data2, enableScheduler: false, enableLanUdp: false, enableCdpInline: false, lanBindHost: '127.0.0.1' });
+  const s1 = await startSidecarServer({ port: 0, token: scToken1, home: root, powertoolsDataDir: pt1, pluginDataDir: data1, enableScheduler: false, enableLanUdp: false, enableCdpInline: false, lanBindHost: '127.0.0.1' });
+  const s2 = await startSidecarServer({ port: 0, token: scToken2, home: root, powertoolsDataDir: pt2, pluginDataDir: data2, enableScheduler: false, enableLanUdp: false, enableCdpInline: false, lanBindHost: '127.0.0.1' });
 
   try {
     // 默认口令为 token，装完即连直接启动 LAN 监听
@@ -302,6 +302,7 @@ test('Regression: performSync before setting familyToken does not stick syncInFl
   const s = await startSidecarServer({
     port: 0,
     token: 'reg-token',
+    home: root,
     powertoolsDataDir: ptEmpty,
     pluginDataDir: data1,
     enableScheduler: false,

@@ -99,6 +99,7 @@ test('E2E: Hub + Sidecar auth, multi-member sync, idempotency, summary and membe
   const sidecarA = await startSidecarServer({
     port: 0,
     token: SIDECAR_TOKEN_A,
+    home: rootTmp,
     powertoolsDataDir: ptDirA,
     pluginDataDir: pluginDataA,
     enableScheduler: false,
@@ -108,6 +109,7 @@ test('E2E: Hub + Sidecar auth, multi-member sync, idempotency, summary and membe
   const sidecarB = await startSidecarServer({
     port: 0,
     token: SIDECAR_TOKEN_B,
+    home: rootTmp,
     powertoolsDataDir: ptDirB,
     pluginDataDir: pluginDataB,
     enableScheduler: false,

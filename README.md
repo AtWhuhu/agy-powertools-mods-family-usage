@@ -7,8 +7,8 @@
 ## 特性一览
 
 - **零外部依赖**：纯 Node.js ≥ 22 ESM（内置 `node:sqlite`、`node:http`、`node:dgram`、`node:crypto`）
-- **完全只读读取 Powertools**：绝不修改 `app.asar`、`agy-powertools/` 或 Powertools 的任何配置与数据库
-- **隐私友好聚合**：固定按 **小时 + 来源 + 模型** 聚合数值，不包含项目路径、对话 ID、报错详情、账号邮箱或任何凭据
+- **完全只读，免装 Powertools 也可独立统计**：优先只读读取 Powertools 缓存；若成员**未安装 Powertools** 或尚无缓存，会自动只读兜底解析 Antigravity 原生会话库（`~/.gemini/antigravity/conversations/*.db` 与 CLI 会话目录，带增量缓存且绝不写入原库），并通过右侧边栏 `Family Usage` 独立使用。
+- **隐私友好与匿名默认代号**：固定按 **小时 + 来源 + 模型** 聚合数值，不包含项目路径、对话 ID、报错详情、账号邮箱或任何凭据；新成员默认使用匿名代号（`匿名-xxxx`），绝不读取操作系统用户名或计算机名，排行榜中会在你自己的行旁标注 **`我` / `本机`**。
 - **原生融入 Powertools 顶栏**：在 Powertools 管理页顶栏 `概览 / 请求 / 错误 / 额度 / 计费 / 设置` 旁边直接挂载 **「家庭组」** 标签页（也可独立打开右侧边栏），不改动 Powertools 本体或 `app.asar`；设 `PTMOD_FU_DISABLE_INLINE=1` 可关闭顶栏挂载。
 - **零外网新版提醒**：自动比较局域网/中心服务已同步成员的 `pluginVersion`，组内有人升级后顶部弹出温和提醒与一键复制升级指令，绝不静默下载执行远程代码。
 - **双模式架构（免服务器 P2P + 可选中心服务）**：
@@ -115,14 +115,19 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
 
 遵循 [Agy Powertools Companion Plugin 规范](https://github.com/WhiteBr1ck/agy-powertools/blob/main/docs/COMPANION_PLUGINS.md)：
 
-1. **只读读取的本地路径**（位于 `~/.gemini/antigravity/plugin_data/agy-powertools/`）：
-   - `usage-history-cache.sqlite`（缺失时回退只读 `usage-history-cache.json`）
-   - `db-events-cache.sqlite`（与归档表合并去重，即时包含最新请求）
-   - `pricing.json`、`pricing-overrides.json`（缺失时回退至内置基准费率）
-   - `settings.json`（仅读取 `language` 字段）
+1. **只读读取的本地路径**：
+   - Powertools 缓存（位于 `~/.gemini/antigravity/plugin_data/agy-powertools/`，优先读取）：
+     - `usage-history-cache.sqlite`（缺失时回退只读 `usage-history-cache.json`）
+     - `db-events-cache.sqlite`（与归档表合并去重，即时包含最新请求）
+     - `pricing.json`、`pricing-overrides.json`（缺失时回退至内置基准费率）
+     - `settings.json`（仅读取 `language` 字段）
+   - Antigravity 原生会话库（仅当未安装 Powertools 或缓存为空时自动兜底，以 `immutable=1` 或临时只读副本打开，绝不写入原库）：
+     - `~/.gemini/antigravity/conversations/*.db`
+     - `~/.gemini/antigravity-cli/conversations/*.db`（若存在）
 2. **仅写入的私有路径**（位于 `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/`）：
    - `config.json`（成员配置、同步模式、口令与同步状态；POSIX 下权限 `0600`）
    - `lan-mesh.sqlite`（局域网 P2P Gossip 接力缓存的脱敏小时桶）
+   - `native-usage-cache.json`（仅保存已脱敏的原生会话统计数值与文件时间戳缓存）
 3. **注册组件与界面挂载**：
    - **1 个 Sidecar**（`sidecars/family-usage/`）：管理面板仅监听 `127.0.0.1` 回环地址，所有 `/api/*` 接口均通过 `timingSafeEqual` 校验会话令牌。
    - **1 个 Skill**（`skills/family-usage/SKILL.md`）：配合 `scripts/cli.mjs` 提供查询与同步能力。
