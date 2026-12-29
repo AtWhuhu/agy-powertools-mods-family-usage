@@ -19,7 +19,7 @@ import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
 import { createLanP2PNode } from '../../lib/lan-p2p.mjs';
 import { createLanMeshStore } from '../../lib/lan-store.mjs';
 import { getPluginDataDir, getPowertoolsDataDir } from '../../lib/paths.mjs';
-import { readLocalQuotaSnapshots } from '../../lib/quota-estimator.mjs';
+import { readLocalQuotaSnapshots, resolveResetCycleWindows } from '../../lib/quota-estimator.mjs';
 import { fetchFamilySummary, normalizeHubUrl, pushMemberBuckets, testHubConnection } from '../../lib/sync-client.mjs';
 import { readPowertoolsLanguage, readPowertoolsUsage } from '../../lib/usage-reader.mjs';
 import { renderSidecarHtml } from './ui.mjs';
@@ -410,7 +410,8 @@ export async function startSidecarServer({
     return testHubConnection({ hubUrl, familyToken, fetchImpl });
   };
 
-  const getLocalPayload = ({ range: preset = 'week', source = 'all' } = {}) => {
+  const getLocalPayload = ({ range: preset = 'cycle', source = 'all' } = {}) => {
+    const now = Date.now();
     const usage = readPowertoolsUsage({
       home,
       powertoolsDataDir: ptDir,
@@ -419,8 +420,16 @@ export async function startSidecarServer({
       nativeCacheDir: dataDir,
       sinceMs: 0
     });
-    const range = resolveDateRange(preset, { oldestTimestampMs: usage.oldestTimestampMs || 0 });
-    const buckets = usage.available ? aggregateRecordsToHourlyBuckets(usage.records) : [];
+    let cycleWindows = meshStore.getResetCycleWindows({ now });
+    if (!cycleWindows.weekly.found && !cycleWindows['5h'].found) {
+      cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, home }), { now });
+    }
+    const range = resolveDateRange(preset, { now, oldestTimestampMs: usage.oldestTimestampMs || 0, cycleWindows });
+    const isExactCycle = range.preset === 'cycle' || range.preset === 'cycle-5h';
+    const filteredRecords = usage.available && isExactCycle
+      ? usage.records.filter(r => r.timestampMs >= range.startMs && r.timestampMs <= range.endMs)
+      : usage.records;
+    const buckets = usage.available ? aggregateRecordsToHourlyBuckets(filteredRecords) : [];
     const summary = summarizeBuckets(buckets, {
       startMs: range.startMs,
       endMs: range.endMs,
@@ -438,10 +447,9 @@ export async function startSidecarServer({
     };
   };
 
-  const getFamilyPayload = async ({ range: preset = 'week', source = 'all' } = {}) => {
+  const getFamilyPayload = async ({ range: preset = 'cycle', source = 'all' } = {}) => {
+    const now = Date.now();
     const cfg = configStore.get();
-    const range = resolveDateRange(preset, { oldestTimestampMs: 0 });
-    const startMs = preset === 'all' ? 0 : range.startMs;
 
     if (cfg.syncMode === 'lan') {
       if (!cfg.familyToken) {
@@ -455,8 +463,12 @@ export async function startSidecarServer({
       }
       await reconcileLanNode();
       try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
-      const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
-      const sharedQuota = meshStore.getSharedQuotaEstimate({ now: Date.now() });
+      const cycleWindows = meshStore.getResetCycleWindows({ now });
+      const range = resolveDateRange(preset, { now, oldestTimestampMs: 0, cycleWindows });
+      const startMs = preset === 'all' ? 0 : range.startMs;
+      const exactWindow = range.preset === 'cycle' || range.preset === 'cycle-5h';
+      const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source, exactWindow, now });
+      const sharedQuota = meshStore.getSharedQuotaEstimate({ now });
       return {
         ok: true,
         configured: true,
@@ -482,6 +494,10 @@ export async function startSidecarServer({
       }
       await reconcileLanNode();
       try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
+      const cycleWindows = meshStore.getResetCycleWindows({ now });
+      const range = resolveDateRange(preset, { now, oldestTimestampMs: 0, cycleWindows });
+      const startMs = preset === 'all' ? 0 : range.startMs;
+      const exactWindow = range.preset === 'cycle' || range.preset === 'cycle-5h';
       let summary = null;
       let warning = '';
       if (cfg.hubUrl) {
@@ -500,9 +516,9 @@ export async function startSidecarServer({
         }
       }
       if (!summary) {
-        summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
+        summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source, exactWindow, now });
       }
-      const sharedQuota = meshStore.getSharedQuotaEstimate({ now: Date.now() });
+      const sharedQuota = meshStore.getSharedQuotaEstimate({ now });
       return {
         ok: true,
         configured: true,
@@ -525,6 +541,9 @@ export async function startSidecarServer({
         config: configStore.getPublicConfig()
       };
     }
+    const cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, home }), { now });
+    const range = resolveDateRange(preset, { now, oldestTimestampMs: 0, cycleWindows });
+    const startMs = preset === 'all' ? 0 : range.startMs;
     const data = await fetchFamilySummary({
       hubUrl: cfg.hubUrl,
       familyToken: cfg.familyToken,
@@ -575,8 +594,8 @@ export async function startSidecarServer({
         if (!res.ok) throw new Error(res.error || '连接失败');
         return res;
       }
-      case 'local': return getLocalPayload({ range: params.range || 'week', source: params.source || 'all' });
-      case 'family': return getFamilyPayload({ range: params.range || 'week', source: params.source || 'all' });
+      case 'local': return getLocalPayload({ range: params.range || 'cycle', source: params.source || 'all' });
+      case 'family': return getFamilyPayload({ range: params.range || 'cycle', source: params.source || 'all' });
       case 'sync': {
         const res = await performSync();
         if (!res.ok) throw new Error(res.error || '同步失败');
@@ -652,14 +671,14 @@ export async function startSidecarServer({
       }
 
       if (req.method === 'GET' && url.pathname === '/api/local') {
-        const preset = url.searchParams.get('range') || 'week';
+        const preset = url.searchParams.get('range') || 'cycle';
         const source = url.searchParams.get('source') || 'all';
         sendJson(res, 200, getLocalPayload({ range: preset, source }));
         return;
       }
 
       if (req.method === 'GET' && url.pathname === '/api/family') {
-        const preset = url.searchParams.get('range') || 'week';
+        const preset = url.searchParams.get('range') || 'cycle';
         const source = url.searchParams.get('source') || 'all';
         sendJson(res, 200, await getFamilyPayload({ range: preset, source }));
         return;

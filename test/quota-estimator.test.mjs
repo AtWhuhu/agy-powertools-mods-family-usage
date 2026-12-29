@@ -4,9 +4,9 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { HOUR_MS, TEN_MIN_MS, aggregateRecordsToFineBuckets } from '../lib/aggregator.mjs';
+import { HOUR_MS, TEN_MIN_MS, aggregateRecordsToFineBuckets, resolveDateRange, summarizeFamily } from '../lib/aggregator.mjs';
 import { validateGossipPayload } from '../lib/lan-p2p.mjs';
-import { FIVE_HOURS_MS, SEVEN_DAYS_MS, estimateSharedQuotaPools, readLocalQuotaSnapshots } from '../lib/quota-estimator.mjs';
+import { FIVE_HOURS_MS, SEVEN_DAYS_MS, estimateSharedQuotaPools, readLocalQuotaSnapshots, resolveResetCycleWindows } from '../lib/quota-estimator.mjs';
 import { startSidecarServer } from '../sidecars/family-usage/main.mjs';
 
 const { DatabaseSync } = process.getBuiltinModule?.('node:sqlite')
@@ -258,9 +258,70 @@ test('E2E LAN P2P: quota snapshots relay to peer without Powertools and aggregat
     assert.equal(g5.observedCostUsd, 15);
     assert.equal(g5.estimatedFullUsd, 75);
     assert.equal(g5.estimatedRemainingUsd, 60);
+
+    // 默认不传 range 参数时应默认返回「重置周期」(cycle) 且 exactCycle=true
+    const famDefault = await sB.dispatchRpc('family', {});
+    assert.equal(famDefault.range.preset, 'cycle');
+    assert.equal(famDefault.range.exactCycle, true);
   } finally {
     await sA.close();
     await sB.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('resolveResetCycleWindows, resolveDateRange(cycle/cycle-5h), and summarizeFamily exactWindow weighting', () => {
+  const now = Math.floor(Date.now() / HOUR_MS) * HOUR_MS + 30 * 60_000;
+  const resetWeekly = now + 5 * 86400_000;
+  const reset5h = now + 4 * HOUR_MS;
+  const expiredReset = now - 60_000;
+
+  const cw = resolveResetCycleWindows([
+    { bucketId: '3p-weekly', poolKey: 'claude', window: 'weekly', resetTimeMs: resetWeekly + HOUR_MS, observedAtMs: now },
+    { bucketId: 'gemini-weekly', poolKey: 'gemini', window: 'weekly', resetTimeMs: resetWeekly, observedAtMs: now - 1000 },
+    { bucketId: 'gemini-5h', poolKey: 'gemini', window: '5h', resetTimeMs: reset5h, observedAtMs: now },
+    { bucketId: 'expired-5h', poolKey: 'gemini', window: '5h', resetTimeMs: expiredReset, observedAtMs: now }
+  ], { now });
+
+  assert.equal(cw.weekly.found, true);
+  assert.equal(cw.weekly.poolKey, 'gemini');
+  assert.equal(cw.weekly.startMs, resetWeekly - SEVEN_DAYS_MS);
+  assert.equal(cw['5h'].found, true);
+  assert.equal(cw['5h'].startMs, reset5h - FIVE_HOURS_MS);
+
+  const rCycle = resolveDateRange('cycle', { now, cycleWindows: cw });
+  assert.equal(rCycle.preset, 'cycle');
+  assert.equal(rCycle.exactCycle, true);
+  assert.equal(rCycle.startMs, resetWeekly - SEVEN_DAYS_MS);
+
+  const rCycle5h = resolveDateRange('cycle-5h', { now, cycleWindows: cw });
+  assert.equal(rCycle5h.preset, 'cycle-5h');
+  assert.equal(rCycle5h.exactCycle, true);
+  assert.equal(rCycle5h.startMs, reset5h - FIVE_HOURS_MS);
+
+  // 无额度快照时安全回退到自然周 / 近 5 小时
+  const rFallback = resolveDateRange('cycle', { now, tzOffsetMinutes: 480, cycleWindows: null });
+  assert.equal(rFallback.preset, 'cycle');
+  assert.equal(rFallback.exactCycle, false);
+  const rFallback5h = resolveDateRange('cycle-5h', { now, cycleWindows: null });
+  assert.equal(rFallback5h.exactCycle, false);
+  assert.equal(rFallback5h.startMs, now - FIVE_HOURS_MS);
+
+  // exactWindow: 跨半点边界历史小时桶按 50% 折算，当前进行中小时桶按 100% 计入，且 success+errors+recorded===requests
+  // now = HH:30, cycleStart = (HH-1):30 -> prevHour=[(HH-1):00, HH:00) 重叠一半(5次/$5)，curHour=[HH:00, HH:30) 完整计入(4次/$4)
+  const cycleStart = now - 60 * 60_000;
+  const prevHour = Math.floor(cycleStart / HOUR_MS) * HOUR_MS;
+  const curHour = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const fam = summarizeFamily(
+    [{ memberId: 'm1', memberName: '匿名-0001', memberColor: '#ec4899' }],
+    [
+      { memberId: 'm1', hourMs: prevHour, source: 'app', modelId: 'gemini-neon', requests: 10, success: 8, errors: 2, recorded: 0, retries: 2, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 200, thinkingTokens: 0, costUsd: 10 },
+      { memberId: 'm1', hourMs: curHour, source: 'app', modelId: 'gemini-neon', requests: 4, success: 4, errors: 0, recorded: 0, retries: 0, inputTokens: 400, cacheReadTokens: 0, outputTokens: 100, thinkingTokens: 0, costUsd: 4 }
+    ],
+    { startMs: cycleStart, endMs: now, exactWindow: true, now }
+  );
+  // prevHour 一半: 5 次 ($5) + curHour 全部: 4 次 ($4) = 9 次 ($9)
+  assert.equal(fam.totals.requests, 9);
+  assert.equal(fam.totals.success + fam.totals.errors + fam.totals.recorded, fam.totals.requests);
+  assert.equal(fam.totals.costUsd, 9);
 });

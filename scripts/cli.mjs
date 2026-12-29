@@ -11,7 +11,7 @@ import { createConfigStore } from '../lib/config-store.mjs';
 import { createLanP2PNode } from '../lib/lan-p2p.mjs';
 import { createLanMeshStore } from '../lib/lan-store.mjs';
 import { getPluginDataDir, getPowertoolsDataDir } from '../lib/paths.mjs';
-import { readLocalQuotaSnapshots } from '../lib/quota-estimator.mjs';
+import { readLocalQuotaSnapshots, resolveResetCycleWindows } from '../lib/quota-estimator.mjs';
 import { fetchFamilySummary, normalizeHubUrl, pushMemberBuckets } from '../lib/sync-client.mjs';
 import { readPowertoolsUsage } from '../lib/usage-reader.mjs';
 
@@ -46,17 +46,23 @@ async function main() {
   const { cmd, flags } = parseArgs(process.argv.slice(2));
   const ptDir = typeof flags['powertools-dir'] === 'string' ? flags['powertools-dir'] : getPowertoolsDataDir();
   const dataDir = typeof flags['data-dir'] === 'string' ? flags['data-dir'] : getPluginDataDir();
-  const rangePreset = typeof flags.range === 'string' ? flags.range : 'week';
+  const rangePreset = typeof flags.range === 'string' ? flags.range : 'cycle';
   const source = typeof flags.source === 'string' ? flags.source : 'all';
 
   if (cmd === 'local') {
+    const now = Date.now();
     const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs: 0 });
     if (!usage.available) {
       console.error(JSON.stringify({ ok: false, error: `未找到本机用量数据: ${usage.reason}` }));
       process.exit(1);
     }
-    const range = resolveDateRange(rangePreset, { oldestTimestampMs: usage.oldestTimestampMs || 0 });
-    const buckets = aggregateRecordsToHourlyBuckets(usage.records);
+    const cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir }), { now });
+    const range = resolveDateRange(rangePreset, { now, oldestTimestampMs: usage.oldestTimestampMs || 0, cycleWindows });
+    const isExactCycle = range.preset === 'cycle' || range.preset === 'cycle-5h';
+    const filteredRecords = isExactCycle
+      ? usage.records.filter(r => r.timestampMs >= range.startMs && r.timestampMs <= range.endMs)
+      : usage.records;
+    const buckets = aggregateRecordsToHourlyBuckets(filteredRecords);
     const summary = summarizeBuckets(buckets, { startMs: range.startMs, endMs: range.endMs, source });
     console.log(JSON.stringify({
       ok: true,
@@ -162,18 +168,16 @@ async function main() {
       console.error(JSON.stringify({ ok: false, error: '尚未配置家庭口令（FAMILY_TOKEN），请在右侧栏 Family Usage → 同步设置中填写' }));
       process.exit(1);
     }
-    const range = resolveDateRange(rangePreset, { oldestTimestampMs: 0 });
-    const startMs = rangePreset === 'all' ? 0 : range.startMs;
-
+    const now = Date.now();
     if (cfg.syncMode === 'lan' || (cfg.syncMode === 'both' && !cfg.hubUrl)) {
       const meshStore = createLanMeshStore({ dataDir });
       try {
-        const sinceMs = Date.now() - cfg.syncLookbackDays * DAY_MS;
+        const sinceMs = now - cfg.syncLookbackDays * DAY_MS;
         const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs });
         const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir });
         if (usage.available) {
           const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
-          const fineBuckets = aggregateRecordsToFineBuckets(usage.records, { sinceMs: Date.now() - 18 * HOUR_MS });
+          const fineBuckets = aggregateRecordsToFineBuckets(usage.records, { sinceMs: now - 18 * HOUR_MS });
           meshStore.upsertLocalMember(
             {
               memberId: cfg.memberId,
@@ -182,18 +186,26 @@ async function main() {
               pluginVersion: PLUGIN_VERSION
             },
             buckets,
-            Date.now(),
+            now,
             { fineBuckets, quotaSnapshots }
           );
         }
-        const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
-        const sharedQuota = meshStore.getSharedQuotaEstimate({ now: Date.now() });
-        console.log(JSON.stringify({ ok: true, syncMode: cfg.syncMode, ...summary, sharedQuota }, null, 2));
+        const cycleWindows = meshStore.getResetCycleWindows({ now });
+        const range = resolveDateRange(rangePreset, { now, oldestTimestampMs: 0, cycleWindows });
+        const startMs = rangePreset === 'all' ? 0 : range.startMs;
+        const exactWindow = range.preset === 'cycle' || range.preset === 'cycle-5h';
+        const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source, exactWindow, now });
+        const sharedQuota = meshStore.getSharedQuotaEstimate({ now });
+        console.log(JSON.stringify({ ok: true, syncMode: cfg.syncMode, ...summary, range, sharedQuota }, null, 2));
         return;
       } finally {
         meshStore.close();
       }
     }
+
+    const cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir }), { now });
+    const range = resolveDateRange(rangePreset, { now, oldestTimestampMs: 0, cycleWindows });
+    const startMs = rangePreset === 'all' ? 0 : range.startMs;
 
     if (!cfg.hubUrl) {
       console.error(JSON.stringify({ ok: false, error: '尚未配置汇总服务地址（Hub URL）' }));

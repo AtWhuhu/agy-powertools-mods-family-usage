@@ -522,10 +522,12 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
 
     <div class="ptmod-fu-filters">
       <select class="ptmod-fu-select" id="ptmod-fu-range" aria-label="时间范围">
+        <option value="cycle" selected>重置周期</option>
+        <option value="cycle-5h">5 小时周期</option>
         <option value="today">今天</option>
         <option value="24h">近 24 小时</option>
         <option value="yesterday">昨天</option>
-        <option value="week" selected>本周</option>
+        <option value="week">本周</option>
         <option value="7d">近 7 天</option>
         <option value="month">本月</option>
         <option value="30d">近 30 天</option>
@@ -567,7 +569,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       };
 
       let activeTab = 'family';
-      let currentRange = 'week';
+      let currentRange = 'cycle';
       let currentSource = 'all';
       let memberSort = 'totalTokens';
       let currentConfig = null;
@@ -651,6 +653,9 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
 
       function fmtDateRange(range) {
         if (!range || !Number.isFinite(range.startMs) || !Number.isFinite(range.endMs)) return '';
+        if (range.preset === 'cycle' || range.preset === 'cycle-5h') {
+          return fmtCycleWindow(range.startMs, range.endMs);
+        }
         const fmt = ms => {
           const d = new Date(ms);
           return d.getFullYear() + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
@@ -1102,7 +1107,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
 
           if (res.warning) showNotice(res.warning, 'info');
           const summary = res.summary || {};
-          rangeText.textContent = fmtDateRange(summary.range || res.range);
+          rangeText.textContent = fmtDateRange({ ...(summary.range || {}), ...(res.range || {}) });
           syncSourceOptions(summary.sources || []);
 
           const onDiscover = async () => {

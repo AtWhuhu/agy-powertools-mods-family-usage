@@ -98,14 +98,14 @@ npx wrangler deploy
 插件内置 `family-usage` Skill 与 `scripts/cli.mjs`：
 
 ```bash
-# 查询本机用量（支持 today | 24h | yesterday | week | 7d | month | 30d | all）
-node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs local --range week
+# 查询本机用量（默认重置周期，支持 cycle | cycle-5h | today | 24h | yesterday | week | 7d | month | 30d | all）
+node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs local --range cycle
 
 # 手动触发一次同步
 node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs sync
 
 # 查询家庭组全员汇总
-node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs family --range week
+node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs family --range cycle
 ```
 
 也可直接对 Antigravity 说「看看家庭组本周的用量排行」或「查看我本周的 Powertools 用量与费用」。
