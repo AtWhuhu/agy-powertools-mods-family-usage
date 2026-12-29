@@ -77,12 +77,12 @@ function writeQuotaFiles(ptDir, observedAt, { clampedLastFullAt = null } = {}) {
   return { reset5h, resetWeekly };
 }
 
-test('readLocalQuotaSnapshots strips all account PII and refines cycleStartMs from quota-samples.json', () => {
+test('readLocalQuotaSnapshots strips all account PII and uses server-authoritative cycleStartMs', () => {
   const root = mkdtempSync(join(tmpdir(), 'fu-quota-read-'));
   try {
     const now = Date.now();
     const clamped = now - 30 * 60_000;
-    writeQuotaFiles(root, now, { clampedLastFullAt: clamped });
+    const { reset5h, resetWeekly } = writeQuotaFiles(root, now, { clampedLastFullAt: clamped });
     const snaps = readLocalQuotaSnapshots({ powertoolsDataDir: root });
     assert.equal(snaps.length, 4);
 
@@ -91,7 +91,12 @@ test('readLocalQuotaSnapshots strips all account PII and refines cycleStartMs fr
     assert.equal(g5.poolKey, 'gemini');
     assert.equal(g5.window, '5h');
     assert.equal(g5.remainingFraction, 0.8);
-    assert.equal(g5.cycleStartMs, clamped);
+    // 共享额度池必须使用服务端权威起点 reset5h - 5h，不被单机 clampedLastFullAt 误切
+    assert.equal(g5.cycleStartMs, reset5h - FIVE_HOURS_MS);
+
+    const gw = snaps.find(s => s.bucketId === 'gemini-weekly');
+    assert.ok(gw);
+    assert.equal(gw.cycleStartMs, resetWeekly - SEVEN_DAYS_MS);
 
     const raw = JSON.stringify(snaps);
     assert.equal(raw.includes('secret.owner@gmail.com'), false);
@@ -128,11 +133,15 @@ test('estimateSharedQuotaPools blends fine & legacy hourly buckets without doubl
     { memberId: 'm-fine-2', slotMs: Math.floor((now - 10 * 60_000) / TEN_MIN_MS) * TEN_MIN_MS, modelId: 'gemini-neon', requests: 5, totalTokens: 5_000_000, costUsd: 10 }
   ];
 
+  // m-legacy 没有 fineBuckets，但当前小时桶 [now-30m, now] 正处于进行中，必须 100% 计入（不能被折半！）
+  // 再加一个早先已完整结束且仅一半落在周期内的历史小时桶，验证比例折算依然精准
   const hourlyBuckets = [
     // m-fine-1 的重复小时桶：5h 窗口必须忽略它（只算 fine1），weekly 窗口则正常用它
     { memberId: 'm-fine-1', hourMs: Math.floor((now - 30 * 60_000) / HOUR_MS) * HOUR_MS, source: 'app', modelId: 'gemini-neon', requests: 99, inputTokens: 99_000_000, cacheReadTokens: 0, outputTokens: 0, costUsd: 999 },
-    // m-legacy 没有 fineBuckets，在 5h 窗口回退到按小时重叠比例折算
-    { memberId: 'm-legacy', hourMs: Math.floor((now - 30 * 60_000) / HOUR_MS) * HOUR_MS, source: 'app', modelId: 'gemini-neon', requests: 4, inputTokens: 2_000_000, cacheReadTokens: 0, outputTokens: 0, costUsd: 10 }
+    // m-legacy 当前进行中的小时桶：100% 计入 = $10
+    { memberId: 'm-legacy', hourMs: Math.floor((now - 30 * 60_000) / HOUR_MS) * HOUR_MS, source: 'app', modelId: 'gemini-neon', requests: 4, inputTokens: 2_000_000, cacheReadTokens: 0, outputTokens: 0, costUsd: 10 },
+    // m-legacy 跨 cycleStart5h 的已完成历史小时桶（cycleStart5h 在该小时 30 分钟处）：一半计入 = $6 * 0.5 = $3
+    { memberId: 'm-legacy', hourMs: cycleStart5h - 30 * 60_000, source: 'app', modelId: 'gemini-neon', requests: 2, inputTokens: 2_000_000, cacheReadTokens: 0, outputTokens: 0, costUsd: 6 }
   ];
 
   const result = estimateSharedQuotaPools({
@@ -157,11 +166,11 @@ test('estimateSharedQuotaPools blends fine & legacy hourly buckets without doubl
   assert.equal(g5.status, 'estimated');
   assert.equal(g5.confidence, 'high');
   assert.equal(g5.contributingMemberCount, 3);
-  // fine1=$10 + fine2=$10 + legacy ($10 * 30min/60min = $5) = $25
-  assert.equal(g5.observedCostUsd, 25);
-  // 已用 20% -> 满额 ≈ $125，剩余 80% ≈ $100
-  assert.equal(g5.estimatedFullUsd, 125);
-  assert.equal(g5.estimatedRemainingUsd, 100);
+  // fine1=$10 + fine2=$10 + legacy进行中($10*1.0) + legacy半跨界历史($6*0.5=$3) = $33
+  assert.equal(g5.observedCostUsd, 33);
+  // 已用 20% -> 满额 ≈ $165，剩余 80% ≈ $132
+  assert.equal(g5.estimatedFullUsd, 165);
+  assert.equal(g5.estimatedRemainingUsd, 132);
   // 经过 1 小时耗了 20%，还剩 4 小时 = 刚好撑到重置
   assert.equal(g5.willLastUntilReset, true);
 

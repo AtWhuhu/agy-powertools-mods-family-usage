@@ -833,6 +833,17 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
         return mins + '分钟';
       }
 
+      function fmtCycleWindow(startMs, endMs) {
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs <= 0 || endMs <= 0) return '';
+        const d1 = new Date(startMs);
+        const d2 = new Date(endMs);
+        const hm = d => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+        const md = d => String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
+        const sameDay = d1.getFullYear() === d2.getFullYear() && d1.getMonth() === d2.getMonth() && d1.getDate() === d2.getDate();
+        if (sameDay) return hm(d1) + ' ~ ' + hm(d2);
+        return md(d1) + ' ' + hm(d1) + ' ~ ' + md(d2) + ' ' + hm(d2);
+      }
+
       function buildSharedQuotaCard(sharedQuota) {
         if (!sharedQuota || !sharedQuota.available || !Array.isArray(sharedQuota.pools) || !sharedQuota.pools.length) {
           return null;
@@ -875,6 +886,16 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           fill.dataset.level = level;
           bar.appendChild(fill);
           tile.appendChild(bar);
+
+          if (p.status !== 'full' && p.cycleStartMs && p.observedAtMs) {
+            const winText = fmtCycleWindow(p.cycleStartMs, p.observedAtMs);
+            if (winText) {
+              const rWin = el('div', 'ptmod-fu-quota-row');
+              rWin.appendChild(el('span', 'ptmod-fu-meta', '统计窗口'));
+              rWin.appendChild(el('span', 'ptmod-fu-meta', winText));
+              tile.appendChild(rWin);
+            }
+          }
 
           const rUsed = el('div', 'ptmod-fu-quota-row');
           rUsed.appendChild(el('span', 'ptmod-fu-meta', '全组已耗'));
