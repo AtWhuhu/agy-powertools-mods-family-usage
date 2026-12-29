@@ -64,6 +64,9 @@ test('buildInlineMountScript parses cleanly and contains zero forbidden DOM/eval
   assert.match(script, /ptmod-fu-inline-tab-btn/);
   assert.match(script, /__ptmodFuRpc/);
   assert.match(script, /家庭组/);
+  assert.match(script, /max-width:880px/);
+  assert.match(script, /\.pt-content:has\(>\[data-ptmod-fu-root\]:not\(\[hidden\]\)\)/);
+  assert.match(script, /overflow:auto!important/);
 });
 
 test('startCdpInlineMount respects PTMOD_FU_DISABLE_INLINE=1 opt-out', async () => {
