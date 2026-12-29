@@ -1,0 +1,14 @@
+{
+  "name": "agy-powertools-mods-family-usage",
+  "displayName": "Family Usage for Powertools",
+  "version": "1.0.0",
+  "author": "AtWhuhu",
+  "repository": "https://github.com/AtWhuhu/agy-powertools-mods-family-usage",
+  "description": "Read-only Powertools usage aggregation for family groups: hourly privacy-safe sync, member leaderboard, and shared token/cost dashboard.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "查看我本周的 Powertools 用量与费用",
+    "看看家庭组所有成员本周的用量排行",
+    "立即同步我的用量数据到家庭汇总端"
+  ]
+}

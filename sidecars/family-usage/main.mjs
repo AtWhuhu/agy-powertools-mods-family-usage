@@ -1,0 +1,615 @@
+import { timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  DAY_MS,
+  MEMBER_ID_RE,
+  aggregateRecordsToHourlyBuckets,
+  resolveDateRange,
+  summarizeBuckets
+} from '../../lib/aggregator.mjs';
+import { createConfigStore } from '../../lib/config-store.mjs';
+import { createLanP2PNode } from '../../lib/lan-p2p.mjs';
+import { createLanMeshStore } from '../../lib/lan-store.mjs';
+import { getPluginDataDir, getPowertoolsDataDir } from '../../lib/paths.mjs';
+import { fetchFamilySummary, normalizeHubUrl, pushMemberBuckets, testHubConnection } from '../../lib/sync-client.mjs';
+import { readPowertoolsLanguage, readPowertoolsUsage } from '../../lib/usage-reader.mjs';
+import { renderSidecarHtml } from './ui.mjs';
+
+const PLUGIN_VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('../../plugin.json', import.meta.url), 'utf8')).version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
+
+function findPreloadJs(env = process.env) {
+  const candidates = [
+    env.ANTIGRAVITY_APP_DATA_DIR && join(env.ANTIGRAVITY_APP_DATA_DIR, 'lib', 'node_modules', 'sidecar_sdk', 'preload.js'),
+    join(homedir(), '.gemini', 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js')
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      try {
+        return readFileSync(candidate, 'utf8');
+      } catch { /* ignore */ }
+    }
+  }
+  return '';
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function readJsonBody(req, maxBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', chunk => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(Object.assign(new Error('请求体过大'), { statusCode: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(Object.assign(new Error('JSON 格式无效'), { statusCode: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function checkTokenAuth(req, url, expectedToken) {
+  if (!expectedToken) return false;
+  const rawHeader = req.headers['x-sidecar-token'];
+  const provided = String((Array.isArray(rawHeader) ? rawHeader[0] : rawHeader) || url.searchParams.get('token') || '');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  const expectedBuf = Buffer.from(expectedToken, 'utf8');
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(providedBuf, expectedBuf);
+}
+
+/**
+ * 启动 Antigravity Sidecar 本地 HTTP 服务与后台定时同步调度器
+ * @param {object} [options]
+ */
+export async function startSidecarServer({
+  port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.FAMILY_USAGE_PORT || 0),
+  token = String(process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || process.env.FAMILY_USAGE_UI_TOKEN || '').trim(),
+  home = homedir(),
+  powertoolsDataDir,
+  pluginDataDir,
+  enableScheduler = true,
+  enableLanUdp = true,
+  lanBindHost = '0.0.0.0',
+  lanAnnounceIntervalMs = 15000,
+  initialSyncDelayMs = 5000,
+  env = process.env,
+  fetchImpl = fetch
+} = {}) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`无效的 Sidecar 端口: ${port}`);
+  }
+
+  const ptDir = powertoolsDataDir || getPowertoolsDataDir({ home });
+  const dataDir = pluginDataDir || getPluginDataDir({ home });
+  const configStore = createConfigStore({ dataDir, home });
+  const meshStore = createLanMeshStore({ dataDir, home });
+  const preloadJs = findPreloadJs(env);
+
+  let syncInFlight = null;
+  let periodicTimer = null;
+  let initialTimer = null;
+  let lanNode = null;
+  let lanConfigKey = '';
+  let lastLocalRefreshMs = 0;
+  let disposed = false;
+
+  const refreshLocalIntoMesh = ({ force = false } = {}) => {
+    const now = Date.now();
+    if (!force && now - lastLocalRefreshMs < 5000) {
+      return { available: true, skipped: true, buckets: [] };
+    }
+    const cfg = configStore.get();
+    const sinceMs = now - cfg.syncLookbackDays * DAY_MS;
+    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs });
+    if (!usage.available) {
+      return { available: false, reason: usage.reason, buckets: [] };
+    }
+    const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
+    meshStore.upsertLocalMember(
+      {
+        memberId: cfg.memberId,
+        memberName: cfg.memberName,
+        memberColor: cfg.memberColor,
+        pluginVersion: PLUGIN_VERSION
+      },
+      buckets,
+      now
+    );
+    lastLocalRefreshMs = now;
+    return { available: true, buckets };
+  };
+
+  const reconcileLanNode = async () => {
+    const cfg = configStore.get();
+    const shouldRun = !disposed && (cfg.syncMode === 'lan' || cfg.syncMode === 'both') && Boolean(cfg.familyToken);
+    const nextKey = shouldRun
+      ? `${cfg.syncMode}|${cfg.familyToken}|${cfg.lanPeerPort}|${cfg.lanDiscoveryPort}`
+      : '';
+
+    if (nextKey === lanConfigKey) return;
+
+    if (lanNode) {
+      const old = lanNode;
+      lanNode = null;
+      lanConfigKey = '';
+      await old.close();
+    }
+
+    if (!shouldRun) return;
+
+    try { refreshLocalIntoMesh({ force: true }); } catch { /* ignore */ }
+    const created = await createLanP2PNode({
+      getConfig: () => configStore.get(),
+      meshStore,
+      refreshLocalBuckets: () => refreshLocalIntoMesh({ force: false }),
+      pluginVersion: PLUGIN_VERSION,
+      discoveryPort: cfg.lanDiscoveryPort,
+      peerPort: cfg.lanPeerPort,
+      bindHost: lanBindHost,
+      enableUdp: enableLanUdp,
+      announceIntervalMs: lanAnnounceIntervalMs,
+      fetchImpl
+    });
+    if (disposed) {
+      await created.close();
+      return;
+    }
+    lanNode = created;
+    lanConfigKey = nextKey;
+  };
+
+  const performSync = async () => {
+    if (syncInFlight) return syncInFlight;
+    syncInFlight = (async () => {
+      const cfg = configStore.get();
+      if (!cfg.familyToken) {
+        return { ok: false, error: '请先填写家庭口令（FAMILY_TOKEN）' };
+      }
+
+      const useLan = cfg.syncMode === 'lan' || cfg.syncMode === 'both';
+      const useHub = cfg.syncMode === 'hub' || cfg.syncMode === 'both';
+
+      if (useHub && !useLan && !cfg.hubUrl) {
+        return { ok: false, error: '请先配置汇总服务地址（Hub URL）' };
+      }
+
+      configStore.update({ lastSyncStatus: 'syncing', lastSyncError: '' });
+
+      try {
+        const local = refreshLocalIntoMesh({ force: true });
+        if (!local.available) {
+          throw new Error(`暂未读取到 Powertools 用量缓存 (${local.reason})`);
+        }
+        const buckets = local.buckets;
+        const now = Date.now();
+        let accepted = buckets.length;
+        let peersSynced = 0;
+        let totalPeers = 0;
+        const errors = [];
+
+        if (useLan) {
+          await reconcileLanNode();
+          if (lanNode) {
+            const lanRes = await lanNode.discoverAndSyncNow();
+            peersSynced = lanRes.peersSynced || 0;
+            totalPeers = lanRes.totalPeers || 0;
+          }
+        }
+
+        if (useHub && cfg.hubUrl) {
+          const normalizedUrl = normalizeHubUrl(cfg.hubUrl);
+          if (!normalizedUrl) {
+            errors.push('汇总服务地址无效（需以 http:// 或 https:// 开头）');
+          } else {
+            try {
+              const hubRes = await pushMemberBuckets({
+                hubUrl: normalizedUrl,
+                familyToken: cfg.familyToken,
+                memberId: cfg.memberId,
+                memberName: cfg.memberName,
+                memberColor: cfg.memberColor,
+                pluginVersion: PLUGIN_VERSION,
+                buckets,
+                fetchImpl
+              });
+              accepted = hubRes.accepted;
+            } catch (err) {
+              errors.push(`中心服务同步失败：${err?.message || err}`);
+            }
+          }
+        } else if (useHub && !cfg.hubUrl) {
+          errors.push('未配置中心服务地址');
+        }
+
+        if (errors.length > 0 && !useLan) {
+          throw new Error(errors.join('；'));
+        }
+
+        configStore.update({
+          lastSyncAtMs: now,
+          lastSyncStatus: errors.length > 0 ? 'error' : 'ok',
+          lastSyncError: errors.join('；'),
+          lastSyncBuckets: buckets.length
+        });
+        return {
+          ok: true,
+          syncMode: cfg.syncMode,
+          accepted,
+          buckets: buckets.length,
+          peersSynced,
+          totalPeers,
+          warnings: errors,
+          syncedAtMs: now,
+          config: configStore.getPublicConfig(),
+          lan: lanNode ? lanNode.getStatus() : null
+        };
+      } catch (err) {
+        const msg = err?.message || '同步失败';
+        configStore.update({ lastSyncStatus: 'error', lastSyncError: msg });
+        return { ok: false, error: msg, config: configStore.getPublicConfig() };
+      } finally {
+        syncInFlight = null;
+      }
+    })();
+    return syncInFlight;
+  };
+
+  const resetScheduler = () => {
+    if (periodicTimer) {
+      clearInterval(periodicTimer);
+      periodicTimer = null;
+    }
+    if (initialTimer) {
+      clearTimeout(initialTimer);
+      initialTimer = null;
+    }
+    if (!enableScheduler || disposed) return;
+    const cfg = configStore.get();
+    const canSync = cfg.autoSync && Boolean(cfg.familyToken) && (cfg.syncMode === 'lan' || cfg.syncMode === 'both' || Boolean(cfg.hubUrl));
+    if (!canSync) return;
+
+    const intervalMs = Math.max(1, cfg.syncIntervalMinutes) * 60 * 1000;
+    initialTimer = setTimeout(() => {
+      initialTimer = null;
+      if (!disposed) void performSync();
+    }, Math.max(0, initialSyncDelayMs));
+    initialTimer.unref?.();
+
+    periodicTimer = setInterval(() => {
+      if (!disposed) void performSync();
+    }, intervalMs);
+    periodicTimer.unref?.();
+  };
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+      if (req.method === 'GET' && url.pathname === '/preload.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(preloadJs);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/') {
+        const lang = readPowertoolsLanguage(ptDir);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        res.end(renderSidecarHtml({ version: PLUGIN_VERSION, language: lang }));
+        return;
+      }
+
+      if (url.pathname.startsWith('/api/')) {
+        if (!checkTokenAuth(req, url, token)) {
+          sendJson(res, 401, { ok: false, error: 'unauthorized' });
+          return;
+        }
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/config') {
+        sendJson(res, 200, {
+          ok: true,
+          version: PLUGIN_VERSION,
+          config: configStore.getPublicConfig(),
+          lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] }
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/config') {
+        const body = await readJsonBody(req);
+        const patch = { ...body };
+        if (Object.hasOwn(patch, 'hubUrl') && typeof patch.hubUrl === 'string' && patch.hubUrl.trim()) {
+          const normalized = normalizeHubUrl(patch.hubUrl);
+          if (!normalized) {
+            sendJson(res, 400, { ok: false, error: '汇总服务地址无效（需以 http:// 或 https:// 开头，且不能包含账号密码）' });
+            return;
+          }
+          patch.hubUrl = normalized;
+        }
+        configStore.update(patch);
+        await reconcileLanNode();
+        resetScheduler();
+        sendJson(res, 200, {
+          ok: true,
+          config: configStore.getPublicConfig(),
+          lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] }
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/lan/status') {
+        sendJson(res, 200, {
+          ok: true,
+          lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] }
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/lan/discover') {
+        await reconcileLanNode();
+        if (!lanNode) {
+          sendJson(res, 400, { ok: false, error: '请先在「同步设置」中选择局域网 P2P 模式并填写家庭口令' });
+          return;
+        }
+        const result = await lanNode.discoverAndSyncNow();
+        sendJson(res, 200, { ...result, lan: lanNode.getStatus(), config: configStore.getPublicConfig() });
+        return;
+      }
+
+      if (req.method === 'DELETE' && url.pathname.startsWith('/api/lan/members/')) {
+        const memberId = decodeURIComponent(url.pathname.slice('/api/lan/members/'.length)).trim().toLowerCase();
+        if (!MEMBER_ID_RE.test(memberId)) {
+          sendJson(res, 400, { ok: false, error: 'memberId 格式无效' });
+          return;
+        }
+        const deleted = meshStore.deleteMember(memberId);
+        sendJson(res, 200, { ok: true, deleted, memberId });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/test-connection') {
+        const body = await readJsonBody(req);
+        const cfg = configStore.get();
+        const hubUrl = typeof body?.hubUrl === 'string' && body.hubUrl.trim() ? body.hubUrl.trim() : cfg.hubUrl;
+        const familyToken = typeof body?.familyToken === 'string' && body.familyToken.trim()
+          ? body.familyToken.trim()
+          : cfg.familyToken;
+        const result = await testHubConnection({ hubUrl, familyToken, fetchImpl });
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/local') {
+        const preset = url.searchParams.get('range') || 'week';
+        const source = url.searchParams.get('source') || 'all';
+        const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs: 0 });
+        const range = resolveDateRange(preset, { oldestTimestampMs: usage.oldestTimestampMs || 0 });
+        const buckets = usage.available ? aggregateRecordsToHourlyBuckets(usage.records) : [];
+        const summary = summarizeBuckets(buckets, {
+          startMs: range.startMs,
+          endMs: range.endMs,
+          source
+        });
+        sendJson(res, 200, {
+          ok: true,
+          version: PLUGIN_VERSION,
+          powertoolsAvailable: usage.available,
+          cacheSource: usage.source,
+          reason: usage.reason,
+          range: { ...range, preset: range.preset },
+          summary,
+          config: configStore.getPublicConfig()
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/family') {
+        const cfg = configStore.get();
+        const preset = url.searchParams.get('range') || 'week';
+        const source = url.searchParams.get('source') || 'all';
+        const range = resolveDateRange(preset, { oldestTimestampMs: 0 });
+        const startMs = preset === 'all' ? 0 : range.startMs;
+
+        if (cfg.syncMode === 'lan') {
+          if (!cfg.familyToken) {
+            sendJson(res, 200, {
+              ok: true,
+              configured: false,
+              syncMode: 'lan',
+              config: configStore.getPublicConfig(),
+              lan: { active: false, peers: [], localAddresses: [] }
+            });
+            return;
+          }
+          await reconcileLanNode();
+          try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
+          const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
+          sendJson(res, 200, {
+            ok: true,
+            configured: true,
+            syncMode: 'lan',
+            range,
+            summary,
+            lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] },
+            config: configStore.getPublicConfig()
+          });
+          return;
+        }
+
+        if (cfg.syncMode === 'both') {
+          if (!cfg.familyToken) {
+            sendJson(res, 200, {
+              ok: true,
+              configured: false,
+              syncMode: 'both',
+              config: configStore.getPublicConfig(),
+              lan: { active: false, peers: [], localAddresses: [] }
+            });
+            return;
+          }
+          await reconcileLanNode();
+          try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
+          let summary = null;
+          let warning = '';
+          if (cfg.hubUrl) {
+            try {
+              summary = await fetchFamilySummary({
+                hubUrl: cfg.hubUrl,
+                familyToken: cfg.familyToken,
+                range: range.preset,
+                startMs,
+                endMs: range.endMs,
+                source,
+                fetchImpl
+              });
+            } catch (err) {
+              warning = `中心服务暂不可达，已回退展示局域网汇总 (${err?.message || err})`;
+            }
+          }
+          if (!summary) {
+            summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
+          }
+          sendJson(res, 200, {
+            ok: true,
+            configured: true,
+            syncMode: 'both',
+            warning,
+            range,
+            summary,
+            lan: lanNode ? lanNode.getStatus() : { active: false, peers: [], localAddresses: [] },
+            config: configStore.getPublicConfig()
+          });
+          return;
+        }
+
+        // hub 模式
+        if (!cfg.hubUrl || !cfg.familyToken) {
+          sendJson(res, 200, {
+            ok: true,
+            configured: false,
+            syncMode: 'hub',
+            config: configStore.getPublicConfig()
+          });
+          return;
+        }
+        const data = await fetchFamilySummary({
+          hubUrl: cfg.hubUrl,
+          familyToken: cfg.familyToken,
+          range: range.preset,
+          startMs,
+          endMs: range.endMs,
+          source,
+          fetchImpl
+        });
+        sendJson(res, 200, {
+          ok: true,
+          configured: true,
+          syncMode: 'hub',
+          range,
+          summary: data,
+          config: configStore.getPublicConfig()
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/sync') {
+        const result = await performSync();
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: 'not-found' });
+    } catch (err) {
+      const code = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+      sendJson(res, code, { ok: false, error: err?.message || 'internal-error' });
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+
+  const address = server.address();
+  const origin = `http://127.0.0.1:${address.port}`;
+  await reconcileLanNode();
+  resetScheduler();
+
+  return {
+    origin,
+    port: address.port,
+    configStore,
+    meshStore,
+    get lanNode() { return lanNode; },
+    performSync,
+    async close() {
+      disposed = true;
+      if (periodicTimer) clearInterval(periodicTimer);
+      if (initialTimer) clearTimeout(initialTimer);
+      if (lanNode) {
+        const cur = lanNode;
+        lanNode = null;
+        await cur.close();
+      }
+      await new Promise(resolve => server.close(() => resolve()));
+      meshStore.close();
+    }
+  };
+}
+
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  const norm = p => {
+    let resolved = p;
+    try { resolved = realpathSync(p); } catch { /* ignore */ }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return norm(fileURLToPath(import.meta.url)) === norm(process.argv[1]);
+})();
+
+if (isDirectRun) {
+  const handle = await startSidecarServer();
+  console.log(`[family-usage sidecar] listening at ${handle.origin}`);
+  const shutdown = async () => {
+    await handle.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

@@ -1,0 +1,17 @@
+services:
+  family-usage-hub:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: agy-family-usage-hub
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - PORT=8787
+      - HOST=0.0.0.0
+      - DATA_DIR=/data
+      # 请替换为强随机家庭口令
+      - FAMILY_TOKEN=change-me-to-a-strong-family-secret
+    volumes:
+      - ./data:/data

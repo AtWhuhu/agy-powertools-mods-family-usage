@@ -1,0 +1,210 @@
+import { readFileSync } from 'node:fs';
+import {
+  DAY_MS,
+  aggregateRecordsToHourlyBuckets,
+  resolveDateRange,
+  summarizeBuckets
+} from '../lib/aggregator.mjs';
+import { createConfigStore } from '../lib/config-store.mjs';
+import { createLanP2PNode } from '../lib/lan-p2p.mjs';
+import { createLanMeshStore } from '../lib/lan-store.mjs';
+import { getPluginDataDir, getPowertoolsDataDir } from '../lib/paths.mjs';
+import { fetchFamilySummary, normalizeHubUrl, pushMemberBuckets } from '../lib/sync-client.mjs';
+import { readPowertoolsUsage } from '../lib/usage-reader.mjs';
+
+const PLUGIN_VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8')).version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
+
+function parseArgs(argv) {
+  const cmd = argv[0] || 'local';
+  const flags = {};
+  for (let i = 1; i < argv.length; i++) {
+    const token = argv[i];
+    if (token.startsWith('--')) {
+      const key = token.slice(2);
+      const next = argv[i + 1];
+      if (next && !next.startsWith('--')) {
+        flags[key] = next;
+        i += 1;
+      } else {
+        flags[key] = true;
+      }
+    }
+  }
+  return { cmd, flags };
+}
+
+async function main() {
+  const { cmd, flags } = parseArgs(process.argv.slice(2));
+  const ptDir = typeof flags['powertools-dir'] === 'string' ? flags['powertools-dir'] : getPowertoolsDataDir();
+  const dataDir = typeof flags['data-dir'] === 'string' ? flags['data-dir'] : getPluginDataDir();
+  const rangePreset = typeof flags.range === 'string' ? flags.range : 'week';
+  const source = typeof flags.source === 'string' ? flags.source : 'all';
+
+  if (cmd === 'local') {
+    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs: 0 });
+    if (!usage.available) {
+      console.error(JSON.stringify({ ok: false, error: `未找到 Powertools 用量缓存: ${usage.reason}` }));
+      process.exit(1);
+    }
+    const range = resolveDateRange(rangePreset, { oldestTimestampMs: usage.oldestTimestampMs || 0 });
+    const buckets = aggregateRecordsToHourlyBuckets(usage.records);
+    const summary = summarizeBuckets(buckets, { startMs: range.startMs, endMs: range.endMs, source });
+    console.log(JSON.stringify({
+      ok: true,
+      cacheSource: usage.source,
+      range,
+      summary,
+      sampleBucket: buckets.length ? buckets[buckets.length - 1] : null
+    }, null, 2));
+    return;
+  }
+
+  const configStore = createConfigStore({ dataDir });
+  const cfg = configStore.get();
+
+  if (cmd === 'sync') {
+    if (!cfg.familyToken) {
+      console.error(JSON.stringify({ ok: false, error: '尚未配置家庭口令（FAMILY_TOKEN），请在右侧栏 Family Usage → 同步设置中填写' }));
+      process.exit(1);
+    }
+    const sinceMs = Date.now() - cfg.syncLookbackDays * DAY_MS;
+    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs });
+    if (!usage.available) {
+      console.error(JSON.stringify({ ok: false, error: `未找到 Powertools 用量缓存: ${usage.reason}` }));
+      process.exit(1);
+    }
+    const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
+    const now = Date.now();
+    let accepted = buckets.length;
+    let peersSynced = 0;
+    let totalPeers = 0;
+
+    if (cfg.syncMode === 'lan' || cfg.syncMode === 'both') {
+      const meshStore = createLanMeshStore({ dataDir });
+      try {
+        meshStore.upsertLocalMember(
+          {
+            memberId: cfg.memberId,
+            memberName: cfg.memberName,
+            memberColor: cfg.memberColor,
+            pluginVersion: PLUGIN_VERSION
+          },
+          buckets,
+          now
+        );
+        const node = await createLanP2PNode({
+          getConfig: () => cfg,
+          meshStore,
+          pluginVersion: PLUGIN_VERSION,
+          discoveryPort: cfg.lanDiscoveryPort,
+          peerPort: 0,
+          enableUdp: true
+        });
+        try {
+          await new Promise(r => setTimeout(r, 1500));
+          const lanRes = await node.discoverAndSyncNow();
+          peersSynced = lanRes.peersSynced || 0;
+          totalPeers = lanRes.totalPeers || 0;
+        } finally {
+          await node.close();
+        }
+      } finally {
+        meshStore.close();
+      }
+    }
+
+    if (cfg.syncMode === 'hub' || (cfg.syncMode === 'both' && cfg.hubUrl)) {
+      if (!cfg.hubUrl) {
+        console.error(JSON.stringify({ ok: false, error: '尚未配置汇总服务地址（Hub URL）' }));
+        process.exit(1);
+      }
+      const normalizedUrl = normalizeHubUrl(cfg.hubUrl);
+      if (!normalizedUrl) {
+        console.error(JSON.stringify({ ok: false, error: '汇总服务地址无效' }));
+        process.exit(1);
+      }
+      const result = await pushMemberBuckets({
+        hubUrl: normalizedUrl,
+        familyToken: cfg.familyToken,
+        memberId: cfg.memberId,
+        memberName: cfg.memberName,
+        memberColor: cfg.memberColor,
+        pluginVersion: PLUGIN_VERSION,
+        buckets
+      });
+      accepted = result.accepted;
+    }
+
+    configStore.update({
+      lastSyncAtMs: now,
+      lastSyncStatus: 'ok',
+      lastSyncError: '',
+      lastSyncBuckets: buckets.length
+    });
+    console.log(JSON.stringify({ ok: true, syncMode: cfg.syncMode, accepted, buckets: buckets.length, peersSynced, totalPeers, syncedAtMs: now }, null, 2));
+    return;
+  }
+
+  if (cmd === 'family') {
+    if (!cfg.familyToken) {
+      console.error(JSON.stringify({ ok: false, error: '尚未配置家庭口令（FAMILY_TOKEN），请在右侧栏 Family Usage → 同步设置中填写' }));
+      process.exit(1);
+    }
+    const range = resolveDateRange(rangePreset, { oldestTimestampMs: 0 });
+    const startMs = rangePreset === 'all' ? 0 : range.startMs;
+
+    if (cfg.syncMode === 'lan' || (cfg.syncMode === 'both' && !cfg.hubUrl)) {
+      const meshStore = createLanMeshStore({ dataDir });
+      try {
+        const sinceMs = Date.now() - cfg.syncLookbackDays * DAY_MS;
+        const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs });
+        if (usage.available) {
+          const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
+          meshStore.upsertLocalMember(
+            {
+              memberId: cfg.memberId,
+              memberName: cfg.memberName,
+              memberColor: cfg.memberColor,
+              pluginVersion: PLUGIN_VERSION
+            },
+            buckets
+          );
+        }
+        const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
+        console.log(JSON.stringify({ ok: true, syncMode: cfg.syncMode, ...summary }, null, 2));
+        return;
+      } finally {
+        meshStore.close();
+      }
+    }
+
+    if (!cfg.hubUrl) {
+      console.error(JSON.stringify({ ok: false, error: '尚未配置汇总服务地址（Hub URL）' }));
+      process.exit(1);
+    }
+    const summary = await fetchFamilySummary({
+      hubUrl: cfg.hubUrl,
+      familyToken: cfg.familyToken,
+      range: range.preset,
+      startMs,
+      endMs: range.endMs,
+      source
+    });
+    console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+
+  console.error(JSON.stringify({ ok: false, error: `未知子命令: ${cmd}（支持 local | sync | family）` }));
+  process.exit(1);
+}
+
+main().catch(err => {
+  console.error(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+  process.exit(1);
+});

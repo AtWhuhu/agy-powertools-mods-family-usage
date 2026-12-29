@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PLUGIN_ID="${1:-agy-powertools-mods-family-usage}"
+if [[ "$PLUGIN_ID" == "agy-powertools" ]]; then
+  echo "Refusing to overwrite agy-powertools directory." >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+TARGET_DIR="${HOME}/.gemini/config/plugins/${PLUGIN_ID}"
+
+mkdir -p "$TARGET_DIR"
+find "$TARGET_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+for f in plugin.json package.json LICENSE README.md; do
+  if [[ -f "${REPO_ROOT}/${f}" ]]; then
+    cp "${REPO_ROOT}/${f}" "${TARGET_DIR}/${f}"
+  fi
+done
+
+for d in assets lib sidecars skills; do
+  if [[ -d "${REPO_ROOT}/${d}" ]]; then
+    cp -R "${REPO_ROOT}/${d}" "${TARGET_DIR}/${d}"
+  fi
+done
+
+mkdir -p "${TARGET_DIR}/scripts"
+cp "${REPO_ROOT}/scripts/cli.mjs" "${TARGET_DIR}/scripts/cli.mjs"
+
+VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('${TARGET_DIR}/plugin.json','utf8')).version)")"
+echo "[OK] Installed ${PLUGIN_ID} v${VERSION} to: ${TARGET_DIR}"
+echo "Restart or refresh Antigravity, then open Family Usage -> 同步设置 to configure your Hub URL and FAMILY_TOKEN."

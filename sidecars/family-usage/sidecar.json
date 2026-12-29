@@ -1,0 +1,24 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "env": {},
+  "restart_policy": "always",
+  "display_name": "Family Usage",
+  "description": "Read-only Powertools usage monitor and family group usage aggregation dashboard.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Family Usage",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Family Usage"
+      }
+    ]
+  }
+}

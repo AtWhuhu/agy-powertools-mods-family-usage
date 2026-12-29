@@ -1,0 +1,11 @@
+name = "agy-family-usage-hub"
+main = "src/index.js"
+compatibility_date = "2026-06-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "family-usage-hub"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# 部署后使用命令设置私密口令（切勿明文提交到仓库）：
+# npx wrangler secret put FAMILY_TOKEN

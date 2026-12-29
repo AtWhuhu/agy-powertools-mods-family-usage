@@ -1,0 +1,15 @@
+{
+  "name": "agy-powertools-mods-family-usage",
+  "version": "1.0.0",
+  "description": "Read-only Agy Powertools companion plugin and lightweight hub for aggregating family group usage metrics.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "test": "node --test test/usage-and-aggregator.test.mjs test/e2e-sync.test.mjs test/lan-p2p.test.mjs",
+    "start:hub": "node server/main.mjs",
+    "start:sidecar": "node sidecars/family-usage/main.mjs"
+  },
+  "license": "MIT"
+}
