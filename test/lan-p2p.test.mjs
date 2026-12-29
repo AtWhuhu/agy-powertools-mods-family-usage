@@ -290,3 +290,52 @@ test('Sidecar LAN P2P E2E: /api/config, /api/family, /api/sync, /api/lan/status,
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Regression: performSync before setting familyToken does not stick syncInFlight, and zero-cache peer still registers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fu-regress-'));
+  const ptEmpty = join(root, 'pt-empty');
+  const data1 = join(root, 'data1');
+  mkdirSync(ptEmpty, { recursive: true });
+  mkdirSync(data1, { recursive: true });
+
+  const s = await startSidecarServer({
+    port: 0,
+    token: 'reg-token',
+    powertoolsDataDir: ptEmpty,
+    pluginDataDir: data1,
+    enableScheduler: false,
+    enableLanUdp: false,
+    enableCdpInline: false,
+    lanBindHost: '127.0.0.1'
+  });
+
+  try {
+    // 未填口令时先调用一次同步 -> 返回错误，但不能卡死后续同步
+    const first = await s.performSync();
+    assert.equal(first.ok, false);
+    assert.match(first.error, /口令/);
+
+    // 保存口令后再次同步（且本机无 Powertools 缓存文件）-> 必须成功并登记进成员表
+    await s.dispatchRpc('save-config', {
+      syncMode: 'lan',
+      memberId: 'zero-cache-peer',
+      memberName: 'ZeroCache',
+      memberColor: '#10b981',
+      familyToken: 'reg-family-secret',
+      lanPeerPort: 0
+    });
+
+    const second = await s.performSync();
+    assert.equal(second.ok, true);
+    assert.equal(second.config.lastSyncStatus, 'ok');
+    assert.ok(second.config.lastSyncAtMs > 0);
+
+    const fam = await s.dispatchRpc('family', { range: '24h', source: 'all' });
+    assert.equal(fam.summary.totals.memberCount, 1);
+    assert.equal(fam.summary.members[0].memberId, 'zero-cache-peer');
+    assert.equal(fam.summary.members[0].requests, 0);
+  } finally {
+    await s.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

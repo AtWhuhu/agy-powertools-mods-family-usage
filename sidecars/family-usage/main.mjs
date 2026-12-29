@@ -138,6 +138,18 @@ export async function startSidecarServer({
     const sinceMs = now - cfg.syncLookbackDays * DAY_MS;
     const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, sinceMs });
     if (!usage.available) {
+      // 即使本机尚未生成 Powertools 缓存，也登记自身到成员列表（0 次请求），避免在线节点在排行里消失
+      meshStore.upsertLocalMember(
+        {
+          memberId: cfg.memberId,
+          memberName: cfg.memberName,
+          memberColor: cfg.memberColor,
+          pluginVersion: PLUGIN_VERSION
+        },
+        [],
+        now
+      );
+      lastLocalRefreshMs = now;
       return { available: false, reason: usage.reason, buckets: [] };
     }
     const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
@@ -196,27 +208,40 @@ export async function startSidecarServer({
 
   const performSync = async () => {
     if (syncInFlight) return syncInFlight;
+
+    const initialCfg = configStore.get();
+    if (!initialCfg.familyToken) {
+      return { ok: false, error: '请先填写家庭口令（FAMILY_TOKEN）' };
+    }
+    const initUseLan = initialCfg.syncMode === 'lan' || initialCfg.syncMode === 'both';
+    const initUseHub = initialCfg.syncMode === 'hub' || initialCfg.syncMode === 'both';
+    if (initUseHub && !initUseLan && !initialCfg.hubUrl) {
+      return { ok: false, error: '请先配置汇总服务地址（Hub URL）' };
+    }
+
     syncInFlight = (async () => {
-      const cfg = configStore.get();
-      if (!cfg.familyToken) {
-        return { ok: false, error: '请先填写家庭口令（FAMILY_TOKEN）' };
-      }
-
-      const useLan = cfg.syncMode === 'lan' || cfg.syncMode === 'both';
-      const useHub = cfg.syncMode === 'hub' || cfg.syncMode === 'both';
-
-      if (useHub && !useLan && !cfg.hubUrl) {
-        return { ok: false, error: '请先配置汇总服务地址（Hub URL）' };
-      }
-
-      configStore.update({ lastSyncStatus: 'syncing', lastSyncError: '' });
-
       try {
-        const local = refreshLocalIntoMesh({ force: true });
-        if (!local.available) {
-          throw new Error(`暂未读取到 Powertools 用量缓存 (${local.reason})`);
+        const cfg = configStore.get();
+        if (!cfg.familyToken) {
+          return { ok: false, error: '请先填写家庭口令（FAMILY_TOKEN）' };
         }
-        const buckets = local.buckets;
+        const useLan = cfg.syncMode === 'lan' || cfg.syncMode === 'both';
+        const useHub = cfg.syncMode === 'hub' || cfg.syncMode === 'both';
+        if (useHub && !useLan && !cfg.hubUrl) {
+          return { ok: false, error: '请先配置汇总服务地址（Hub URL）' };
+        }
+
+        configStore.update({ lastSyncStatus: 'syncing', lastSyncError: '' });
+
+        const local = refreshLocalIntoMesh({ force: true });
+        const warnings = [];
+        if (!local.available) {
+          if (!useLan) {
+            throw new Error(`暂未读取到 Powertools 用量缓存 (${local.reason})`);
+          }
+          warnings.push(`暂未读取到本机 Powertools 用量缓存 (${local.reason})`);
+        }
+        const buckets = local.buckets || [];
         const now = Date.now();
         let accepted = buckets.length;
         let peersSynced = 0;
@@ -236,7 +261,7 @@ export async function startSidecarServer({
           const normalizedUrl = normalizeHubUrl(cfg.hubUrl);
           if (!normalizedUrl) {
             errors.push('汇总服务地址无效（需以 http:// 或 https:// 开头）');
-          } else {
+          } else if (local.available) {
             try {
               const hubRes = await pushMemberBuckets({
                 hubUrl: normalizedUrl,
@@ -261,6 +286,7 @@ export async function startSidecarServer({
           throw new Error(errors.join('；'));
         }
 
+        const allWarnings = [...warnings, ...errors];
         configStore.update({
           lastSyncAtMs: now,
           lastSyncStatus: errors.length > 0 ? 'error' : 'ok',
@@ -274,7 +300,7 @@ export async function startSidecarServer({
           buckets: buckets.length,
           peersSynced,
           totalPeers,
-          warnings: errors,
+          warnings: allWarnings,
           syncedAtMs: now,
           config: configStore.getPublicConfig(),
           lan: lanNode ? lanNode.getStatus() : null

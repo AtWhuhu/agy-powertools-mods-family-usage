@@ -1,7 +1,7 @@
 {
   "name": "agy-powertools-mods-family-usage",
   "displayName": "Family Usage for Powertools",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "AtWhuhu",
   "repository": "https://github.com/AtWhuhu/agy-powertools-mods-family-usage",
   "description": "Read-only Powertools usage aggregation for family groups: hourly privacy-safe sync, member leaderboard, and shared token/cost dashboard.",
