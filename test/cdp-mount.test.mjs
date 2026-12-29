@@ -11,7 +11,9 @@ import {
   startCdpInlineMount
 } from '../lib/cdp-mount.mjs';
 import { buildInlineMountScript } from '../lib/powertools-inline-ui.mjs';
+import { renderHubDashboardHtml } from '../server/web-ui.mjs';
 import { startSidecarServer } from '../sidecars/family-usage/main.mjs';
+import { renderSidecarHtml } from '../sidecars/family-usage/ui.mjs';
 
 test('readDevToolsPort validates integer port from first line', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fu-cdp-port-'));
@@ -67,6 +69,22 @@ test('buildInlineMountScript parses cleanly and contains zero forbidden DOM/eval
   assert.match(script, /max-width:880px/);
   assert.match(script, /\.pt-content:has\(>\[data-ptmod-fu-root\]:not\(\[hidden\]\)\)/);
   assert.match(script, /overflow:auto!important/);
+  assert.match(script, /\.ptmod-fu-inline-select option/);
+  assert.match(script, /background-color:var\(--background\)/);
+});
+
+test('renderSidecarHtml and renderHubDashboardHtml inline scripts parse cleanly with zero forbidden APIs', () => {
+  for (const [name, html] of [
+    ['sidecar', renderSidecarHtml({ version: '1.2.1', language: 'zh-CN' })],
+    ['hub', renderHubDashboardHtml({ version: '1.2.1' })]
+  ]) {
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+    assert.ok(scripts.length >= 1, `${name} should contain inline script`);
+    for (const code of scripts) {
+      assert.doesNotThrow(() => new vm.Script(code), `${name} inline script syntax error`);
+      assert.equal(/innerHTML|outerHTML|insertAdjacentHTML|\beval\s*\(|new\s+Function/.test(code), false);
+    }
+  }
 });
 
 test('startCdpInlineMount respects PTMOD_FU_DISABLE_INLINE=1 opt-out', async () => {

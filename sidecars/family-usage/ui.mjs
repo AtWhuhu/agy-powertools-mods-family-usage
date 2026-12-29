@@ -111,6 +111,16 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       padding: 4px 10px;
       cursor: pointer;
     }
+    .ptmod-fu-select,
+    select.ptmod-fu-input {
+      background-color: var(--background, #141210);
+      color: var(--foreground, #f5f2ee);
+    }
+    .ptmod-fu-select option,
+    select.ptmod-fu-input option {
+      background-color: var(--background, #141210);
+      color: var(--foreground, #f5f2ee);
+    }
     .ptmod-fu-range-text {
       font-size: 11px;
       color: var(--muted-foreground, #a39e93);
@@ -1129,7 +1139,24 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
               : '';
             box.appendChild(el('span', '', '发现组内新版本 v' + noticeData.latestVersion + '（当前 v' + noticeData.currentVersion + fromText + '）'));
             const acts = el('div', 'ptmod-fu-actions');
-            const copyBtn = el('button', 'ptmod-fu-btn ptmod-fu-btn-primary', '复制升级指令');
+            const hotBtn = el('button', 'ptmod-fu-btn ptmod-fu-btn-primary', '一键热更新');
+            hotBtn.type = 'button';
+            hotBtn.addEventListener('click', async () => {
+              hotBtn.disabled = true;
+              hotBtn.textContent = '热更新中…';
+              try {
+                const r = await api('/api/update', { method: 'POST', body: {} });
+                const srcLabel = r && r.source === 'lan-peer' ? '局域网直传' : 'GitHub';
+                showNotice('已开始热更新至 v' + (r && r.targetVersion || noticeData.latestVersion) + '（' + srcLabel + '），约 4 秒后自动刷新…', 'ok');
+                setTimeout(() => { location.reload(); }, 4500);
+              } catch (err) {
+                hotBtn.disabled = false;
+                hotBtn.textContent = '一键热更新';
+                showNotice('热更新失败：' + (err?.message || err), 'error');
+              }
+            });
+            acts.appendChild(hotBtn);
+            const copyBtn = el('button', 'ptmod-fu-btn', '复制指令');
             copyBtn.type = 'button';
             copyBtn.addEventListener('click', async () => {
               try {
@@ -1336,7 +1363,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           const manualInput = el('textarea', 'ptmod-fu-input');
           manualInput.rows = 2;
           manualInput.placeholder = '192.168.1.20:18787, 192.168.1.35:18787';
-          manualInput.value = Array.isArray(cfg.manualPeers) ? cfg.manualPeers.join('\n') : '';
+          manualInput.value = Array.isArray(cfg.manualPeers) ? cfg.manualPeers.join('\\n') : '';
           fManual.appendChild(manualInput);
           lanWrap.appendChild(fManual);
           form.appendChild(lanWrap);

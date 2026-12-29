@@ -10,12 +10,21 @@ import {
   MEMBER_ID_RE,
   aggregateRecordsToFineBuckets,
   aggregateRecordsToHourlyBuckets,
+  compareSemver,
   detectNewerPeerVersion,
   resolveDateRange,
   summarizeBuckets
 } from '../../lib/aggregator.mjs';
 import { createConfigStore } from '../../lib/config-store.mjs';
 import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
+import {
+  buildLocalPluginBundle,
+  fetchBundleFromGitHub,
+  fetchBundleFromLanPeer,
+  readUpdateState,
+  stageAndSpawnHotUpdate,
+  validatePluginBundle
+} from '../../lib/hot-updater.mjs';
 import { createLanP2PNode } from '../../lib/lan-p2p.mjs';
 import { createLanMeshStore } from '../../lib/lan-store.mjs';
 import { getPluginDataDir, getPowertoolsDataDir } from '../../lib/paths.mjs';
@@ -107,6 +116,7 @@ export async function startSidecarServer({
   antigravityDataDir,
   antigravityCliDataDir,
   pluginDataDir,
+  pluginDir = fileURLToPath(new URL('../..', import.meta.url)),
   enableScheduler = true,
   enableLanUdp = true,
   enableCdpInline = true,
@@ -133,7 +143,16 @@ export async function startSidecarServer({
   let cdpMount = null;
   let lanConfigKey = '';
   let lastLocalRefreshMs = 0;
+  let cachedLocalBundle = null;
+  let updateInFlight = null;
   let disposed = false;
+
+  const getLocalBundle = () => {
+    if (!cachedLocalBundle) {
+      cachedLocalBundle = buildLocalPluginBundle({ pluginDir, version: PLUGIN_VERSION });
+    }
+    return cachedLocalBundle;
+  };
 
   const refreshLocalIntoMesh = ({ force = false } = {}) => {
     const now = Date.now();
@@ -207,6 +226,7 @@ export async function startSidecarServer({
       getConfig: () => configStore.get(),
       meshStore,
       refreshLocalBuckets: () => refreshLocalIntoMesh({ force: false }),
+      getBundle: getLocalBundle,
       pluginVersion: PLUGIN_VERSION,
       discoveryPort: cfg.lanDiscoveryPort,
       peerPort: cfg.lanPeerPort,
@@ -585,6 +605,92 @@ export async function startSidecarServer({
     return { ok: true, deleted, memberId };
   };
 
+  const applyUpdatePayload = async () => {
+    if (updateInFlight) return updateInFlight;
+    updateInFlight = (async () => {
+      try {
+        const cfg = configStore.get();
+        let chosenBundle = null;
+        let sourceLabel = '';
+        const attemptErrors = [];
+
+        // 优先从局域网在线且版本更高的伙伴节点直传白名单更新包（免翻墙）
+        if (lanNode && cfg.familyToken) {
+          const peers = lanNode.getStatus().peers || [];
+          const memberVerMap = new Map(
+            meshStore.exportSnapshot().members.map(m => [m.memberId, m.pluginVersion || ''])
+          );
+          const candidates = peers
+            .filter(p => p && p.online && p.endpoint)
+            .map(p => ({ ...p, pluginVersion: memberVerMap.get(p.memberId) || '' }))
+            .filter(p => {
+              const c = compareSemver(p.pluginVersion, PLUGIN_VERSION);
+              return c !== null && c > 0;
+            })
+            .sort((a, b) => (compareSemver(b.pluginVersion, a.pluginVersion) || 0));
+
+          for (const p of candidates) {
+            const match = String(p.endpoint).match(/^([^:]+):(\d+)$/);
+            if (!match) continue;
+            try {
+              const rawBundle = await fetchBundleFromLanPeer({
+                host: match[1],
+                port: Number(match[2]),
+                familyToken: cfg.familyToken,
+                fetchImpl
+              });
+              const check = validatePluginBundle(rawBundle, { currentVersion: PLUGIN_VERSION });
+              if (!check.ok) {
+                attemptErrors.push(`局域网 ${p.endpoint}: ${check.error}`);
+                continue;
+              }
+              chosenBundle = rawBundle;
+              sourceLabel = 'lan-peer';
+              break;
+            } catch (err) {
+              attemptErrors.push(`局域网 ${p.endpoint}: ${err?.message || err}`);
+            }
+          }
+        }
+
+        // 无可用局域网新版节点时，兜底从 GitHub 官方仓库拉取并校验
+        if (!chosenBundle) {
+          try {
+            const rawBundle = await fetchBundleFromGitHub({
+              currentVersion: PLUGIN_VERSION,
+              fetchImpl
+            });
+            const check = validatePluginBundle(rawBundle, { currentVersion: PLUGIN_VERSION });
+            if (!check.ok) {
+              attemptErrors.push(`GitHub: ${check.error}`);
+            } else {
+              chosenBundle = rawBundle;
+              sourceLabel = 'github';
+            }
+          } catch (err) {
+            attemptErrors.push(`GitHub: ${err?.message || err}`);
+          }
+        }
+
+        if (!chosenBundle) {
+          const detail = attemptErrors.length ? `（${attemptErrors.slice(0, 2).join('；')}）` : '';
+          throw new Error(`未获取到更高版本的更新包${detail}`);
+        }
+
+        return stageAndSpawnHotUpdate({
+          bundle: chosenBundle,
+          pluginDir,
+          dataDir,
+          currentVersion: PLUGIN_VERSION,
+          sourceLabel
+        });
+      } finally {
+        updateInFlight = null;
+      }
+    })();
+    return updateInFlight;
+  };
+
   const dispatchRpc = async (action, params = {}) => {
     switch (action) {
       case 'config': return getConfigPayload();
@@ -604,6 +710,8 @@ export async function startSidecarServer({
       case 'lan-status': return { ok: true, lan: getLanStatus() };
       case 'lan-discover': return lanDiscoverPayload();
       case 'lan-delete-member': return deleteLanMemberPayload(params.memberId);
+      case 'apply-update': return applyUpdatePayload();
+      case 'update-status': return { ok: true, state: readUpdateState(dataDir) };
       default:
         throw new Error(`未知操作: ${action}`);
     }
@@ -687,6 +795,17 @@ export async function startSidecarServer({
       if (req.method === 'POST' && url.pathname === '/api/sync') {
         const result = await performSync();
         sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/update') {
+        const result = await applyUpdatePayload();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/update-status') {
+        sendJson(res, 200, { ok: true, state: readUpdateState(dataDir) });
         return;
       }
 

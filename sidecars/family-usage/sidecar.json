@@ -4,7 +4,7 @@
     "main.mjs"
   ],
   "env": {
-    "PTMOD_FU_VERSION": "1.2.1"
+    "PTMOD_FU_VERSION": "1.3.0"
   },
   "restart_policy": "always",
   "display_name": "Family Usage",
