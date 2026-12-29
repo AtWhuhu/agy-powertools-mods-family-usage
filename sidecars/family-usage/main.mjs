@@ -358,6 +358,7 @@ export async function startSidecarServer({
   });
 
   const saveConfigPayload = async body => {
+    const prevMemberId = configStore.get().memberId;
     const patch = { ...(body && typeof body === 'object' ? body : {}) };
     if (Object.hasOwn(patch, 'hubUrl') && typeof patch.hubUrl === 'string' && patch.hubUrl.trim()) {
       const normalized = normalizeHubUrl(patch.hubUrl);
@@ -369,7 +370,11 @@ export async function startSidecarServer({
       }
       patch.hubUrl = normalized;
     }
-    configStore.update(patch);
+    const updated = configStore.update(patch);
+    if (updated.memberId !== prevMemberId) {
+      try { meshStore.deleteMember(prevMemberId); } catch { /* ignore */ }
+      try { refreshLocalIntoMesh({ force: true }); } catch { /* ignore */ }
+    }
     await reconcileLanNode();
     resetScheduler();
     return {

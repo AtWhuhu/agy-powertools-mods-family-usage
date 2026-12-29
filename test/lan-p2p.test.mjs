@@ -225,8 +225,9 @@ test('Sidecar LAN P2P E2E: /api/config, /api/family, /api/sync, /api/lan/status,
   const s2 = await startSidecarServer({ port: 0, token: scToken2, powertoolsDataDir: pt2, pluginDataDir: data2, enableScheduler: false, enableLanUdp: false, enableCdpInline: false, lanBindHost: '127.0.0.1' });
 
   try {
-    // 配置前不启动 LAN 监听
-    assert.equal(s1.lanNode, null);
+    // 默认口令为 token，装完即连直接启动 LAN 监听
+    assert.ok(s1.lanNode);
+    assert.equal(s1.configStore.get().familyToken, 'token');
 
     // 启用成员 1 (lan 模式)
     await fetch(`${s1.origin}/api/config`, {
@@ -310,7 +311,9 @@ test('Regression: performSync before setting familyToken does not stick syncInFl
   });
 
   try {
-    // 未填口令时先调用一次同步 -> 返回错误，但不能卡死后续同步
+    // 显式清空默认口令后，LAN 监听停止；先调用一次同步返回错误，但不能卡死后续同步
+    await s.dispatchRpc('save-config', { clearFamilyToken: true });
+    assert.equal(s.lanNode, null);
     const first = await s.performSync();
     assert.equal(first.ok, false);
     assert.match(first.error, /口令/);

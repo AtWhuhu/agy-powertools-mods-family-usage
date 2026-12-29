@@ -1112,10 +1112,10 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           form.appendChild(lanWrap);
 
           const fToken = el('div', 'ptmod-fu-field');
-          fToken.appendChild(el('label', 'ptmod-fu-label', '家庭口令（Family Token，同组家人填相同口令）'));
+          fToken.appendChild(el('label', 'ptmod-fu-label', '家庭口令（默认 token，同局域网装完即连，可按需修改）'));
           const tokenInput = el('input', 'ptmod-fu-input');
           tokenInput.type = 'password';
-          tokenInput.placeholder = cfg.hasFamilyToken ? ('已保存 (' + cfg.familyTokenHint + ')，留空保持不变') : '请设置或输入家庭共享口令';
+          tokenInput.placeholder = cfg.hasFamilyToken ? ('已保存 (' + cfg.familyTokenHint + ')，留空保持不变') : '留空或填写共享口令（默认 token）';
           fToken.appendChild(tokenInput);
           form.appendChild(fToken);
 
@@ -1215,7 +1215,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
               tokenInput.value = '';
               tokenInput.placeholder = saved.config.hasFamilyToken
                 ? ('已保存 (' + saved.config.familyTokenHint + ')，留空保持不变')
-                : '请设置或输入家庭共享口令';
+                : '留空或填写共享口令（默认 token）';
               showNotice('配置已保存，局域网 P2P / 自动同步已更新。', 'ok');
             } catch (err) {
               showNotice('保存失败：' + (err?.message || err), 'error');

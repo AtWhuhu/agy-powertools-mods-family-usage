@@ -98,10 +98,16 @@ test('Sidecar dispatchRpc shares config/family/lan-status handlers with HTTP API
     const cfg = await sidecar.dispatchRpc('config', {});
     assert.equal(cfg.ok, true);
     assert.equal(cfg.lan.cdpAttachedCount, 0);
+    assert.equal(cfg.config.hasFamilyToken, true);
 
-    const fam = await sidecar.dispatchRpc('family', { range: 'week', source: 'all' });
-    assert.equal(fam.ok, true);
-    assert.equal(fam.configured, false);
+    const famDefault = await sidecar.dispatchRpc('family', { range: 'week', source: 'all' });
+    assert.equal(famDefault.ok, true);
+    assert.equal(famDefault.configured, true);
+
+    await sidecar.dispatchRpc('save-config', { clearFamilyToken: true });
+    const famCleared = await sidecar.dispatchRpc('family', { range: 'week', source: 'all' });
+    assert.equal(famCleared.ok, true);
+    assert.equal(famCleared.configured, false);
 
     const saved = await sidecar.dispatchRpc('save-config', {
       syncMode: 'lan',
