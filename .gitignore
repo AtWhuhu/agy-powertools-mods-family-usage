@@ -9,3 +9,5 @@ server/data/
 worker/wrangler.toml
 .DS_Store
 Thumbs.db
+!skills/**/*.md
+

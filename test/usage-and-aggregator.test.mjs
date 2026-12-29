@@ -139,20 +139,20 @@ test('resolveDateRange computes Monday week boundary in specified timezone offse
 test('summarizeFamily ranks members and calculates exact share percentages', () => {
   const hour = Math.floor(Date.UTC(2026, 11, 29, 3, 0, 0) / HOUR_MS) * HOUR_MS;
   const members = [
-    { memberId: 'dad', memberName: '爸爸', memberColor: '#3b82f6', lastSyncedAtMs: hour + 1000 },
-    { memberId: 'mom', memberName: '妈妈', memberColor: '#ec4899', lastSyncedAtMs: hour + 2000 }
+    { memberId: 'alice', memberName: 'Alice', memberColor: '#3b82f6', lastSyncedAtMs: hour + 1000 },
+    { memberId: 'bob', memberName: 'Bob', memberColor: '#ec4899', lastSyncedAtMs: hour + 2000 }
   ];
   const rows = [
-    { memberId: 'dad', hourMs: hour, source: 'app', modelId: 'gemini-neon', requests: 10, success: 10, errors: 0, recorded: 0, retries: 0, inputTokens: 1000, cacheReadTokens: 2000, outputTokens: 500, thinkingTokens: 100, costUsd: 1.0 },
-    { memberId: 'mom', hourMs: hour, source: 'app', modelId: 'gemini-helium', requests: 30, success: 29, errors: 1, recorded: 0, retries: 2, inputTokens: 2000, cacheReadTokens: 4000, outputTokens: 500, thinkingTokens: 100, costUsd: 3.0 }
+    { memberId: 'alice', hourMs: hour, source: 'app', modelId: 'gemini-neon', requests: 10, success: 10, errors: 0, recorded: 0, retries: 0, inputTokens: 1000, cacheReadTokens: 2000, outputTokens: 500, thinkingTokens: 100, costUsd: 1.0 },
+    { memberId: 'bob', hourMs: hour, source: 'app', modelId: 'gemini-helium', requests: 30, success: 29, errors: 1, recorded: 0, retries: 2, inputTokens: 2000, cacheReadTokens: 4000, outputTokens: 500, thinkingTokens: 100, costUsd: 3.0 }
   ];
   const fam = summarizeFamily(members, rows, { startMs: hour, endMs: hour + HOUR_MS });
   assert.equal(fam.totals.requests, 40);
   assert.equal(fam.totals.totalTokens, 10000);
   assert.equal(fam.totals.costUsd, 4);
-  assert.equal(fam.members[0].memberId, 'mom');
+  assert.equal(fam.members[0].memberId, 'bob');
   assert.equal(fam.members[0].tokenSharePercent, 65);
-  assert.equal(fam.members[1].memberId, 'dad');
+  assert.equal(fam.members[1].memberId, 'alice');
   assert.equal(fam.members[1].tokenSharePercent, 35);
 });
 

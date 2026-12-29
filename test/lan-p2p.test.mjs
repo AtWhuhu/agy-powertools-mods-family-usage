@@ -232,7 +232,7 @@ test('Sidecar LAN P2P E2E: /api/config, /api/family, /api/sync, /api/lan/status,
     await fetch(`${s1.origin}/api/config`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-sidecar-token': scToken1 },
-      body: JSON.stringify({ syncMode: 'lan', memberId: 'dad-pc', memberName: '爸爸', memberColor: '#3b82f6', familyToken: token, lanPeerPort: 0 })
+      body: JSON.stringify({ syncMode: 'lan', memberId: 'alice-pc', memberName: 'Alice', memberColor: '#3b82f6', familyToken: token, lanPeerPort: 0 })
     });
     assert.ok(s1.lanNode);
 
@@ -242,8 +242,8 @@ test('Sidecar LAN P2P E2E: /api/config, /api/family, /api/sync, /api/lan/status,
       headers: { 'Content-Type': 'application/json', 'x-sidecar-token': scToken2 },
       body: JSON.stringify({
         syncMode: 'lan',
-        memberId: 'mom-mac',
-        memberName: '妈妈',
+        memberId: 'bob-mac',
+        memberName: 'Bob',
         memberColor: '#ec4899',
         familyToken: token,
         lanPeerPort: 0,
@@ -261,7 +261,7 @@ test('Sidecar LAN P2P E2E: /api/config, /api/family, /api/sync, /api/lan/status,
     assert.equal(syncData.ok, true);
     assert.equal(syncData.peersSynced, 1);
 
-    // 成员 1 面板应立刻能看到 爸爸 + 妈妈 两位成员合计 1.6M Token
+    // 成员 1 面板应立刻能看到 Alice + Bob 两位成员合计 1.6M Token
     const famRes = await fetch(`${s1.origin}/api/family?range=24h`, {
       headers: { 'x-sidecar-token': scToken1 }
     });
@@ -279,7 +279,7 @@ test('Sidecar LAN P2P E2E: /api/config, /api/family, /api/sync, /api/lan/status,
     assert.equal(lanSt.lan.active, true);
 
     // 删除成员
-    const del = await (await fetch(`${s1.origin}/api/lan/members/mom-mac`, { method: 'DELETE', headers: { 'x-sidecar-token': scToken1 } })).json();
+    const del = await (await fetch(`${s1.origin}/api/lan/members/bob-mac`, { method: 'DELETE', headers: { 'x-sidecar-token': scToken1 } })).json();
     assert.equal(del.deleted, true);
 
     const famAfter = await (await fetch(`${s1.origin}/api/family?range=24h`, { headers: { 'x-sidecar-token': scToken1 } })).json();
