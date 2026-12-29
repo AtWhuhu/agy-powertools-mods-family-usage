@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DAY_MS,
+  HOUR_MS,
   MEMBER_ID_RE,
+  aggregateRecordsToFineBuckets,
   aggregateRecordsToHourlyBuckets,
   detectNewerPeerVersion,
   resolveDateRange,
@@ -17,6 +19,7 @@ import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
 import { createLanP2PNode } from '../../lib/lan-p2p.mjs';
 import { createLanMeshStore } from '../../lib/lan-store.mjs';
 import { getPluginDataDir, getPowertoolsDataDir } from '../../lib/paths.mjs';
+import { readLocalQuotaSnapshots } from '../../lib/quota-estimator.mjs';
 import { fetchFamilySummary, normalizeHubUrl, pushMemberBuckets, testHubConnection } from '../../lib/sync-client.mjs';
 import { readPowertoolsLanguage, readPowertoolsUsage } from '../../lib/usage-reader.mjs';
 import { renderSidecarHtml } from './ui.mjs';
@@ -147,6 +150,7 @@ export async function startSidecarServer({
       nativeCacheDir: dataDir,
       sinceMs
     });
+    const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, home });
     if (!usage.available) {
       // 即使本机尚未生成任何用量数据，也登记自身到成员列表（0 次请求），避免在线节点在排行里消失
       meshStore.upsertLocalMember(
@@ -157,12 +161,14 @@ export async function startSidecarServer({
           pluginVersion: PLUGIN_VERSION
         },
         [],
-        now
+        now,
+        { fineBuckets: [], quotaSnapshots }
       );
       lastLocalRefreshMs = now;
       return { available: false, source: 'none', reason: usage.reason, buckets: [] };
     }
     const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
+    const fineBuckets = aggregateRecordsToFineBuckets(usage.records, { sinceMs: now - 18 * HOUR_MS });
     meshStore.upsertLocalMember(
       {
         memberId: cfg.memberId,
@@ -171,7 +177,8 @@ export async function startSidecarServer({
         pluginVersion: PLUGIN_VERSION
       },
       buckets,
-      now
+      now,
+      { fineBuckets, quotaSnapshots }
     );
     lastLocalRefreshMs = now;
     return { available: true, source: usage.source, buckets };
@@ -449,12 +456,14 @@ export async function startSidecarServer({
       await reconcileLanNode();
       try { refreshLocalIntoMesh({ force: false }); } catch { /* ignore */ }
       const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
+      const sharedQuota = meshStore.getSharedQuotaEstimate({ now: Date.now() });
       return {
         ok: true,
         configured: true,
         syncMode: 'lan',
         range,
         summary,
+        sharedQuota,
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
@@ -493,6 +502,7 @@ export async function startSidecarServer({
       if (!summary) {
         summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
       }
+      const sharedQuota = meshStore.getSharedQuotaEstimate({ now: Date.now() });
       return {
         ok: true,
         configured: true,
@@ -500,6 +510,7 @@ export async function startSidecarServer({
         warning,
         range,
         summary,
+        sharedQuota,
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()

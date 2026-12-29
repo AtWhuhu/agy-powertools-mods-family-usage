@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import {
   DAY_MS,
+  HOUR_MS,
+  aggregateRecordsToFineBuckets,
   aggregateRecordsToHourlyBuckets,
   resolveDateRange,
   summarizeBuckets
@@ -9,6 +11,7 @@ import { createConfigStore } from '../lib/config-store.mjs';
 import { createLanP2PNode } from '../lib/lan-p2p.mjs';
 import { createLanMeshStore } from '../lib/lan-store.mjs';
 import { getPluginDataDir, getPowertoolsDataDir } from '../lib/paths.mjs';
+import { readLocalQuotaSnapshots } from '../lib/quota-estimator.mjs';
 import { fetchFamilySummary, normalizeHubUrl, pushMemberBuckets } from '../lib/sync-client.mjs';
 import { readPowertoolsUsage } from '../lib/usage-reader.mjs';
 
@@ -80,6 +83,8 @@ async function main() {
       process.exit(1);
     }
     const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
+    const fineBuckets = aggregateRecordsToFineBuckets(usage.records, { sinceMs: Date.now() - 18 * HOUR_MS });
+    const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir });
     const now = Date.now();
     let accepted = buckets.length;
     let peersSynced = 0;
@@ -96,7 +101,8 @@ async function main() {
             pluginVersion: PLUGIN_VERSION
           },
           buckets,
-          now
+          now,
+          { fineBuckets, quotaSnapshots }
         );
         const node = await createLanP2PNode({
           getConfig: () => cfg,
@@ -164,8 +170,10 @@ async function main() {
       try {
         const sinceMs = Date.now() - cfg.syncLookbackDays * DAY_MS;
         const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs });
+        const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir });
         if (usage.available) {
           const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
+          const fineBuckets = aggregateRecordsToFineBuckets(usage.records, { sinceMs: Date.now() - 18 * HOUR_MS });
           meshStore.upsertLocalMember(
             {
               memberId: cfg.memberId,
@@ -173,11 +181,14 @@ async function main() {
               memberColor: cfg.memberColor,
               pluginVersion: PLUGIN_VERSION
             },
-            buckets
+            buckets,
+            Date.now(),
+            { fineBuckets, quotaSnapshots }
           );
         }
         const summary = meshStore.getFamilySummary({ startMs, endMs: range.endMs, source });
-        console.log(JSON.stringify({ ok: true, syncMode: cfg.syncMode, ...summary }, null, 2));
+        const sharedQuota = meshStore.getSharedQuotaEstimate({ now: Date.now() });
+        console.log(JSON.stringify({ ok: true, syncMode: cfg.syncMode, ...summary, sharedQuota }, null, 2));
         return;
       } finally {
         meshStore.close();

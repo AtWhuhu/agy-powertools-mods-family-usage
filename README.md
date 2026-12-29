@@ -10,6 +10,7 @@
 - **完全只读，免装 Powertools 也可独立统计**：优先只读读取 Powertools 缓存；若成员**未安装 Powertools** 或尚无缓存，会自动只读兜底解析 Antigravity 原生会话库（`~/.gemini/antigravity/conversations/*.db` 与 CLI 会话目录，带增量缓存且绝不写入原库），并通过右侧边栏 `Family Usage` 独立使用。
 - **隐私友好与匿名默认代号**：固定按 **小时 + 来源 + 模型** 聚合数值，不包含项目路径、对话 ID、报错详情、账号邮箱或任何凭据；新成员默认使用匿名代号（`匿名-xxxx`），绝不读取操作系统用户名或计算机名，排行榜中会在你自己的行旁标注 **`我` / `本机`**。
 - **原生融入 Powertools 顶栏**：在 Powertools 管理页顶栏 `概览 / 请求 / 错误 / 额度 / 计费 / 设置` 旁边直接挂载 **「家庭组」** 标签页（也可独立打开右侧边栏），不改动 Powertools 本体或 `app.asar`；设 `PTMOD_FU_DISABLE_INLINE=1` 可关闭顶栏挂载。
+- **共享额度池估算（5 小时 & 本周）**：多人共用同一份额度池时，自动汇总全组周期内消耗（近 18h 额外使用 **10 分钟细粒度桶** 提升 5 小时边界精度），反推各池 **100% 满额 ≈ 美元 / Token**、**预计剩余可用** 与 **续航节奏**，并匿名同步额度读数让未装 Powertools 的成员也能看到共享池水位。
 - **零外网新版提醒**：自动比较局域网/中心服务已同步成员的 `pluginVersion`，组内有人升级后顶部弹出温和提醒与一键复制升级指令，绝不静默下载执行远程代码。
 - **双模式架构（免服务器 P2P + 可选中心服务）**：
   - **局域网 P2P 模式（默认）**：同一 Wi-Fi / 局域网内填写相同的口令即可通过 **UDP 组播 + 子网广播** 自动发现，采用 **LWW Gossip 接力同步**——即使某台设备关机，其他在线节点也会保留并转交其用量。
@@ -121,6 +122,7 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
      - `db-events-cache.sqlite`（与归档表合并去重，即时包含最新请求）
      - `pricing.json`、`pricing-overrides.json`（缺失时回退至内置基准费率）
      - `settings.json`（仅读取 `language` 字段）
+     - `quota-snapshots.json`、`quota-samples.json`（仅提取匿名化的额度池剩余比例、重置时间与周期起点，彻底丢弃邮箱/昵称/头像/账号标识）
    - Antigravity 原生会话库（仅当未安装 Powertools 或缓存为空时自动兜底，以 `immutable=1` 或临时只读副本打开，绝不写入原库）：
      - `~/.gemini/antigravity/conversations/*.db`
      - `~/.gemini/antigravity-cli/conversations/*.db`（若存在）

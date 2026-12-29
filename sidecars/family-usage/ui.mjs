@@ -317,6 +317,70 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       align-items: center;
       gap: 6px;
     }
+    .ptmod-fu-quota-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ptmod-fu-quota-tile {
+      border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+      border-radius: 9px;
+      padding: 9px;
+      background: rgba(255, 255, 255, 0.025);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ptmod-fu-quota-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ptmod-fu-quota-pct {
+      font-size: 15px;
+      font-weight: var(--agy-fw-semibold, 600);
+      font-variant-numeric: tabular-nums;
+      color: var(--success, #22c55e);
+      line-height: 1.1;
+    }
+    .ptmod-fu-quota-pct[data-level="warn"] { color: var(--warning, #f59e0b); }
+    .ptmod-fu-quota-pct[data-level="low"] { color: var(--error, #ef4444); }
+    .ptmod-fu-quota-bar {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .ptmod-fu-quota-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--success, #22c55e);
+    }
+    .ptmod-fu-quota-fill[data-level="warn"] { background: var(--warning, #f59e0b); }
+    .ptmod-fu-quota-fill[data-level="low"] { background: var(--error, #ef4444); }
+    .ptmod-fu-quota-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+    .ptmod-fu-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 5px;
+      border-radius: 999px;
+      font-size: 9px;
+      border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+      color: var(--muted-foreground, #a39e93);
+    }
+    .ptmod-fu-badge[data-tone="ok"] { color: var(--success, #22c55e); border-color: rgba(34, 197, 94, 0.4); }
+    .ptmod-fu-badge[data-tone="warn"] { color: var(--warning, #f59e0b); border-color: rgba(245, 158, 11, 0.4); }
+    .ptmod-fu-badge[data-tone="low"] { color: var(--error, #ef4444); border-color: rgba(239, 68, 68, 0.4); }
     .ptmod-fu-rank {
       font-size: 10px;
       color: var(--muted-foreground, #a39e93);
@@ -758,6 +822,109 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
         return card;
       }
 
+      function fmtDurationShort(ms) {
+        if (!Number.isFinite(ms) || ms <= 0) return '即将';
+        const totalMin = Math.max(1, Math.round(ms / 60000));
+        const days = Math.floor(totalMin / 1440);
+        const hours = Math.floor((totalMin % 1440) / 60);
+        const mins = totalMin % 60;
+        if (days > 0) return days + '天 ' + hours + '小时';
+        if (hours > 0) return hours + '小时 ' + mins + '分';
+        return mins + '分钟';
+      }
+
+      function buildSharedQuotaCard(sharedQuota) {
+        if (!sharedQuota || !sharedQuota.available || !Array.isArray(sharedQuota.pools) || !sharedQuota.pools.length) {
+          return null;
+        }
+        const card = el('div', 'ptmod-fu-card');
+        const head = el('div', 'ptmod-fu-card-head');
+        head.appendChild(el('span', 'ptmod-fu-card-title', '共享额度池（5h & 本周）'));
+        head.appendChild(el('span', 'ptmod-fu-meta', '合算 ' + fmtInt(sharedQuota.totalMembers) + ' 人 · ' + fmtRelative(sharedQuota.updatedAtMs)));
+        card.appendChild(head);
+
+        const list = el('div', 'ptmod-fu-quota-list');
+        for (const p of sharedQuota.pools) {
+          const tile = el('div', 'ptmod-fu-quota-tile');
+          const remPct = Math.min(100, Math.max(0, Number(p.remainingPercent) || 0));
+          const level = remPct < 20 ? 'low' : (remPct < 50 ? 'warn' : 'ok');
+
+          const th = el('div', 'ptmod-fu-quota-head');
+          const left = el('div', 'ptmod-fu-member-left');
+          left.appendChild(el('span', 'ptmod-fu-name', p.displayName || p.poolKey));
+          left.appendChild(el('span', 'ptmod-fu-badge', p.window === 'weekly' ? '本周' : '5 小时'));
+          th.appendChild(left);
+
+          const right = el('div', '');
+          right.style.textAlign = 'right';
+          const pctEl = el('div', 'ptmod-fu-quota-pct', remPct.toFixed(1) + '%');
+          pctEl.dataset.level = level;
+          right.appendChild(pctEl);
+          const resetText = p.expired
+            ? '已重置'
+            : (p.msUntilReset != null
+                ? (fmtDurationShort(p.msUntilReset) + '后重置')
+                : (p.status === 'full' ? '未触发计时' : '待采样'));
+          right.appendChild(el('div', 'ptmod-fu-meta', resetText));
+          th.appendChild(right);
+          tile.appendChild(th);
+
+          const bar = el('div', 'ptmod-fu-quota-bar');
+          const fill = el('div', 'ptmod-fu-quota-fill');
+          fill.style.width = remPct + '%';
+          fill.dataset.level = level;
+          bar.appendChild(fill);
+          tile.appendChild(bar);
+
+          const rUsed = el('div', 'ptmod-fu-quota-row');
+          rUsed.appendChild(el('span', 'ptmod-fu-meta', '全组已耗'));
+          rUsed.appendChild(el('span', '', fmtUsd(p.observedCostUsd) + ' · ' + fmtTokens(p.observedTokens) + ' · ' + fmtInt(p.observedRequests) + ' 次'));
+          tile.appendChild(rUsed);
+
+          const rFull = el('div', 'ptmod-fu-quota-row');
+          rFull.appendChild(el('span', 'ptmod-fu-meta', '反推满额'));
+          const fullVal = el('span', 'ptmod-fu-member-left');
+          if (p.status === 'estimated') {
+            fullVal.appendChild(el('span', '', '≈ ' + (p.estimatedFullUsd != null ? fmtUsd(p.estimatedFullUsd) : '-') + ' · ' + fmtTokens(p.estimatedFullTokens)));
+            const cb = el('span', 'ptmod-fu-badge', p.confidence === 'high' ? '高置信' : (p.confidence === 'medium' ? '中置信' : '参考'));
+            cb.dataset.tone = p.confidence === 'high' ? 'ok' : (p.confidence === 'medium' ? 'warn' : '');
+            fullVal.appendChild(cb);
+          } else if (p.status === 'full') {
+            fullVal.appendChild(el('span', 'ptmod-fu-meta', '满额 100%，消耗后推算'));
+          } else if (p.status === 'unobserved') {
+            fullVal.appendChild(el('span', 'ptmod-fu-meta', '未观测到组内消耗'));
+          } else if (p.status === 'insufficient') {
+            fullVal.appendChild(el('span', 'ptmod-fu-meta', '样本积累中（已用 ' + (Number(p.usedPercent) || 0).toFixed(1) + '%）'));
+          } else {
+            fullVal.appendChild(el('span', 'ptmod-fu-meta', '等待新周期采样'));
+          }
+          rFull.appendChild(fullVal);
+          tile.appendChild(rFull);
+
+          if (p.status === 'estimated') {
+            const rRem = el('div', 'ptmod-fu-quota-row');
+            rRem.appendChild(el('span', 'ptmod-fu-meta', '预计剩余'));
+            const remVal = el('span', 'ptmod-fu-member-left');
+            remVal.appendChild(el('span', '', '≈ ' + (p.estimatedRemainingUsd != null ? fmtUsd(p.estimatedRemainingUsd) : '-') + ' · ' + fmtTokens(p.estimatedRemainingTokens)));
+            if (p.willLastUntilReset === true) {
+              const ob = el('span', 'ptmod-fu-badge', '可撑到重置');
+              ob.dataset.tone = 'ok';
+              remVal.appendChild(ob);
+            } else if (p.willLastUntilReset === false && p.estimatedRunwayMs != null) {
+              const wb = el('span', 'ptmod-fu-badge', '约 ' + fmtDurationShort(p.estimatedRunwayMs) + ' 耗尽');
+              wb.dataset.tone = p.estimatedRunwayMs < 3600000 ? 'low' : 'warn';
+              remVal.appendChild(wb);
+            }
+            rRem.appendChild(remVal);
+            tile.appendChild(rRem);
+          }
+
+          list.appendChild(tile);
+        }
+        card.appendChild(list);
+        return card;
+      }
+
       function buildMemberCard(members, rerender, selfMemberId) {
         const card = el('div', 'ptmod-fu-card');
         const head = el('div', 'ptmod-fu-card-head');
@@ -973,6 +1140,8 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
             if (upd) wrap.appendChild(upd);
             if (res.lan) wrap.appendChild(buildLanCard(res.lan, onDiscover));
             wrap.appendChild(buildKpiGrid(summary.totals || {}, summary.sparkline || []));
+            const quotaCard = buildSharedQuotaCard(res.sharedQuota);
+            if (quotaCard) wrap.appendChild(quotaCard);
             wrap.appendChild(buildMemberCard(summary.members || [], renderContent, res.config?.memberId));
             wrap.appendChild(buildModelsCard(summary.models || []));
             familyPanel.appendChild(wrap);
