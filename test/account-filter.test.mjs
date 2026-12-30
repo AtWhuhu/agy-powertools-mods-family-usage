@@ -10,6 +10,7 @@ import {
   resolveAccountAt
 } from '../lib/account-filter.mjs';
 import { createConfigStore } from '../lib/config-store.mjs';
+import { createLanMeshStore } from '../lib/lan-store.mjs';
 import { readLocalQuotaSnapshots } from '../lib/quota-estimator.mjs';
 import { readPowertoolsUsage } from '../lib/usage-reader.mjs';
 
@@ -236,6 +237,45 @@ test('config store persists and validates trackedAccount', () => {
     store.update({ trackedAccount: '' });
     assert.equal(store.get().trackedAccount, '');
   } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('lan-store upsertLocalMember clears stale buckets when replaceBuckets is true', () => {
+  const dataDir = makeTempDir();
+  const store = createLanMeshStore({ dataDir });
+  try {
+    const member = { memberId: 'member-test01', memberName: 'test', memberColor: '#ec4899', pluginVersion: '1.4.0' };
+    const h1 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const h2 = Date.UTC(2026, 6, 1, 11, 0, 0);
+
+    store.upsertLocalMember(
+      member,
+      [
+        { hourMs: h1, source: 'app', modelId: 'gemini-hydrogen', requests: 10, success: 10, errors: 0, recorded: 0, retries: 0, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 200, thinkingTokens: 0, costUsd: 0.1 },
+        { hourMs: h2, source: 'app', modelId: 'gemini-neon', requests: 5, success: 5, errors: 0, recorded: 0, retries: 0, inputTokens: 500, cacheReadTokens: 0, outputTokens: 100, thinkingTokens: 0, costUsd: 0.05 }
+      ],
+      h2 + 1000
+    );
+
+    let snap = store.exportSnapshot();
+    assert.equal(snap.buckets.length, 2);
+
+    // 切换 trackedAccount 后仅剩 h1，replaceBuckets 应清掉旧的 h2
+    store.upsertLocalMember(
+      member,
+      [
+        { hourMs: h1, source: 'app', modelId: 'gemini-hydrogen', requests: 10, success: 10, errors: 0, recorded: 0, retries: 0, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 200, thinkingTokens: 0, costUsd: 0.1 }
+      ],
+      h2 + 2000,
+      { replaceBuckets: true }
+    );
+
+    snap = store.exportSnapshot();
+    assert.equal(snap.buckets.length, 1);
+    assert.equal(snap.buckets[0].hourMs, h1);
+  } finally {
+    store.close();
     rmSync(dataDir, { recursive: true, force: true });
   }
 });

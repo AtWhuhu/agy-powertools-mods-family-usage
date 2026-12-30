@@ -155,7 +155,7 @@ export async function startSidecarServer({
     return cachedLocalBundle;
   };
 
-  const refreshLocalIntoMesh = ({ force = false } = {}) => {
+  const refreshLocalIntoMesh = ({ force = false, replaceBuckets = false } = {}) => {
     const now = Date.now();
     if (!force && now - lastLocalRefreshMs < 5000) {
       return { available: true, skipped: true, buckets: [] };
@@ -187,7 +187,7 @@ export async function startSidecarServer({
         },
         [],
         now,
-        { fineBuckets: [], quotaSnapshots }
+        { fineBuckets: [], quotaSnapshots, replaceBuckets }
       );
       lastLocalRefreshMs = now;
       return { available: false, source: 'none', reason: usage.reason, buckets: [] };
@@ -203,7 +203,7 @@ export async function startSidecarServer({
       },
       buckets,
       now,
-      { fineBuckets, quotaSnapshots }
+      { fineBuckets, quotaSnapshots, replaceBuckets }
     );
     lastLocalRefreshMs = now;
     return { available: true, source: usage.source, buckets };
@@ -276,7 +276,7 @@ export async function startSidecarServer({
 
         configStore.update({ lastSyncStatus: 'syncing', lastSyncError: '' });
 
-        const local = refreshLocalIntoMesh({ force: true });
+        const local = refreshLocalIntoMesh({ force: true, replaceBuckets: Boolean(cfg.trackedAccount) });
         const warnings = [];
         if (!local.available) {
           if (!useLan) {
@@ -419,9 +419,9 @@ export async function startSidecarServer({
     const updated = configStore.update(patch);
     if (updated.memberId !== prevMemberId) {
       try { meshStore.deleteMember(prevMemberId); } catch { /* ignore */ }
-      try { refreshLocalIntoMesh({ force: true }); } catch { /* ignore */ }
+      try { refreshLocalIntoMesh({ force: true, replaceBuckets: true }); } catch { /* ignore */ }
     } else if (updated.trackedAccount !== prevTrackedAccount) {
-      try { refreshLocalIntoMesh({ force: true }); } catch { /* ignore */ }
+      try { refreshLocalIntoMesh({ force: true, replaceBuckets: true }); } catch { /* ignore */ }
     }
     await reconcileLanNode();
     resetScheduler();
