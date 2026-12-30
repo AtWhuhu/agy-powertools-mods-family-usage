@@ -1313,15 +1313,12 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           fTracked.appendChild(trackedSelect);
           const shareAcctRow = el('label', 'ptmod-fu-toggle');
           shareAcctRow.style.marginTop = '6px';
-          shareAcctRow.appendChild(el('span', '', '向家庭组展示筛选账号（脱敏，如 su***@gmail.com）'));
+          shareAcctRow.appendChild(el('span', '', '向家庭组展示筛选账号（脱敏，如 ab***@example.com）'));
           const shareAcctCheck = document.createElement('input');
           shareAcctCheck.type = 'checkbox';
           shareAcctCheck.checked = cfg.shareAccountLabel === true;
           shareAcctRow.appendChild(shareAcctCheck);
           fTracked.appendChild(shareAcctRow);
-          fTracked.appendChild(el('div', 'ptmod-fu-meta',
-            '默认关闭（不共享任何账号信息）。多账号共用时可仅选中家庭组共享账号；手动勾选上方开关后仅向同口令成员共享脱敏标签。若其他成员已同步过旧桶，可配合更换成员 ID 以彻底隔离。'
-          ));
           form.appendChild(fTracked);
 
           const fName = el('div', 'ptmod-fu-field');
