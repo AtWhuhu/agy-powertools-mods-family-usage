@@ -11,7 +11,7 @@
 - **隐私友好与匿名默认代号**：固定按 **小时 + 来源 + 模型** 聚合数值，不包含项目路径、对话 ID、报错详情、账号邮箱或任何凭据；新成员默认使用匿名代号（`匿名-xxxx`），绝不读取操作系统用户名或计算机名，排行榜中会在你自己的行旁标注 **`我` / `本机`**。
 - **原生融入 Powertools 顶栏**：在 Powertools 管理页顶栏 `概览 / 请求 / 错误 / 额度 / 计费 / 设置` 旁边直接挂载 **「家庭组」** 标签页（也可独立打开右侧边栏），不改动 Powertools 本体或 `app.asar`；设 `PTMOD_FU_DISABLE_INLINE=1` 可关闭顶栏挂载。
 - **共享额度池估算（5 小时 & 本周）**：多人共用同一份额度池时，自动汇总全组周期内消耗（近 18h 额外使用 **10 分钟细粒度桶** 提升 5 小时边界精度），反推各池 **100% 满额 ≈ 美元 / Token**、**预计剩余可用** 与 **续航节奏**，并匿名同步额度读数让未装 Powertools 的成员也能看到共享池水位。
-- **一键安全热更新（局域网直传 + GitHub 兜底）**：自动比较局域网/中心服务已同步成员的 `pluginVersion`，组内有人升级后顶部弹出提醒横幅，**仅在用户明确点击「一键热更新」后**触发（绝不静默后台更新）：优先从局域网已升级节点经 Bearer 鉴权拉取白名单纯代码包（免翻墙），无可用局域网新版节点时自动回退 GitHub；逐文件校验 SHA-256 与总清单摘要后由独立进程 3~5 秒热重载，绝不触碰 `config.json` 与本地数据。
+- **一键安全热更新（默认固定 GitHub Release + 可选可信内网直传）**：自动比较局域网/中心服务已同步成员的 `pluginVersion`，组内有人升级后顶部弹出提醒横幅，**仅在用户明确点击「一键热更新」后**触发（绝不静默后台更新）。**默认**仅从官方 GitHub Release 固定发布版本拉取 `family-usage-bundle-v<ver>.json`，严格校验 `SHA256SUMS.txt`、GitHub API `digest` 与总清单摘要；**局域网节点直传更新包默认关闭**，仅当用户在可信内网显式开启开关且使用至少 6 位非默认强口令时才允许启用，绝不触碰 `config.json` 与本地数据。
 - **双模式架构（免服务器 P2P + 可选中心服务）**：
   - **局域网 P2P 模式（默认）**：同一 Wi-Fi / 局域网内填写相同的口令即可通过 **UDP 组播 + 子网广播** 自动发现，采用 **LWW Gossip 接力同步**——即使某台设备关机，其他在线节点也会保留并转交其用量。
   - **中心服务模式（Hub）**：内置 **Node 22 + SQLite（含 Docker）** 与 **Cloudflare Workers + D1** 两套等价后端，适合跨公网 / 异地设备汇总，并附带独立全宽 Web 仪表盘。
@@ -42,11 +42,12 @@ bash scripts/install.sh
 
 ---
 
-## 二、模式一：局域网 P2P 自动发现（免服务器，装完即连）
+## 二、模式一：局域网 P2P 自动发现（免服务器，需配置自定义口令）
 
 1. 在每台设备上安装插件后，重启或刷新 Antigravity。
-2. 插件默认已开启 **局域网 P2P 自动发现**，且默认家庭口令为 **`token`**——同一局域网下的设备**无需任何手动配置，打开 Powertools 顶栏「家庭组」即可自动发现并互相同步**！
-3. 如需修改昵称、颜色或更换专属私密口令，点击右上角 **同步设置** 修改后保存即可。
+2. 为保护公共网络隐私，**新安装的插件默认不预置公开口令 `token`，也不会在 `0.0.0.0` 上监听任何局域网端口**。
+3. 第一位成员打开 **家庭组 → 同步设置**，点击 **生成随机口令**（或填写至少 6 位的专属自定义口令），点击 **复制口令** 并保存配置；其他家庭组成员填入**完全相同的口令**保存即可自动发现并互相同步！
+4. 旧版本已配置过 `token` 的用户升级后可继续平滑查看现有数据，但界面会显示弱口令安全提醒，且在更换为自定义强口令前强制禁用局域网直传热更新。
 
 > **Windows 防火墙与路由器隔离提示**：
 > - 首次启用 P2P 时若弹出 Windows 防火墙提示，请勾选允许「专用网络」通信（`UDP 41234` / `TCP 18787`）。
@@ -136,13 +137,19 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
    - **1 个 Skill**（`skills/family-usage/SKILL.md`）：配合 `scripts/cli.mjs` 提供查询与同步能力。
    - **Powertools 顶栏「家庭组」标签挂载**：只读本机 `DevToolsActivePort` 并通过严格校验的 `127.0.0.1` 回环 CDP 绑定（`Runtime.addBinding`）挂载纯 DOM 标签页与面板，零令牌暴露、不修改 React 内部子节点、不注入外部脚本。设置环境变量 `PTMOD_FU_DISABLE_INLINE=1` 可完全禁用。
    - 不注册 Hook，全部前端渲染使用安全 DOM API 与 `createElementNS`（无危险 HTML 注入或动态代码执行）。
-4. **网络范围与鉴权**：
-   - **默认零配置即连**：新装插件默认开启局域网 P2P 模式并使用默认口令 `token`；**在公共 Wi-Fi 或不信任网络中，强烈建议前往「同步设置」将默认口令修改为专属私密口令**（或清空口令 / 切换至 `hub` 模式关闭局域网监听）。
-   - **局域网 P2P（`lan` / `both`）**：
-     - UDP 发现：`239.255.77.77:41234`（组播 `TTL=1`，限本地子网）+ 子网广播，信标仅含昵称/颜色/端口/时间戳/组指纹及 **HMAC-SHA256 签名**，不广播明文口令。
-     - TCP Gossip：`18787`（端口占用时自动回退随机端口），仅开放 `/lan/snapshot`、`/lan/gossip` 与 `/lan/bundle`，使用由口令派生的 **SHA-256 Bearer 令牌** 鉴权。其中 `/lan/bundle` 仅在用户明确点击「一键热更新」时由目标节点按需拉取，并严格校验白名单路径、逐文件 SHA-256 与总清单摘要。
+4. **网络范围、监听端口与成员共享数据**：
+   - **新装默认不监听**：新安装插件 `familyToken` 默认为空，不会绑定任何局域网端口，也不会发送任何广播/网络请求；直到用户主动填写自定义口令并保存配置后才会启动局域网监听。旧版已保存弱口令 `token` 的用户会收到明确安全提醒，且在更换为至少 6 位自定义强口令前强制禁用局域网直传更新。
+   - **局域网监听端口（`lan` / `both`，配置口令后监听 `0.0.0.0`）**：
+     - UDP 发现：绑定 **`0.0.0.0:41234`**，组播 `239.255.77.77:41234`（`TTL=1`，限本地子网）+ 子网广播；信标仅含成员代号/颜色/端口/时间戳/组指纹及 **HMAC-SHA256 签名**，不广播明文口令。
+     - TCP Gossip：绑定 **`0.0.0.0:18787`**（端口占用时自动回退随机端口），开放 `/lan/snapshot` 与 `/lan/gossip`（使用由口令派生的 **SHA-256 Bearer 令牌** 鉴权）；`/lan/bundle` **默认返回 `403` 关闭**，仅在用户显式开启「允许局域网直传热更新」且使用至少 6 位非默认自定义口令时才对外提供。
+   - **成员之间共享的具体字段**：
+     - 成员资料：`memberId`、`memberName`（默认匿名代号 `匿名-xxxx`）、`memberColor`、`pluginVersion`、`updatedAtMs`
+     - 小时与 10 分钟聚合用量桶：`bucketStartMs`、`source`、`model`、`requests`、`success`、`errors`、`retryErrors`、`inputTokens`、`cacheReadTokens`、`outputTokens`、`cost`
+     - 匿名化额度池水位：`poolKey`、`window`、`remainingFraction`、`resetTimeMs`、`cycleStartMs`、`sampledAtMs`（彻底剥离邮箱、昵称、头像与订阅等级）
    - **中心服务（`hub` / `both`）**：仅访问用户手动填写的 `Hub URL`（`/api/health`、`/api/sync`、`/api/summary`）。
-   - **手动一键热更新（仅用户点击触发，绝不静默更新）**：无可用局域网新版节点时，仅在用户主动点击「一键热更新」后回退访问 `https://api.github.com` 与 `https://raw.githubusercontent.com` 拉取本仓库（`AtWhuhu/agy-powertools-mods-family-usage`）的白名单源码文件，逐文件及总清单 SHA-256 校验通过后才交由独立进程原子替换；不存在任何静默后台下载或自动执行远端脚本行为。
+   - **手动一键热更新（仅用户点击触发，绝不静默更新）**：
+     - **默认来源**：固定从官方 GitHub Release（`https://api.github.com/repos/AtWhuhu/agy-powertools-mods-family-usage/releases/latest` -> `https://github.com/AtWhuhu/agy-powertools-mods-family-usage/releases/download/v<ver>/`）下载 `family-usage-bundle-v<ver>.json` 与 `SHA256SUMS.txt`（不读取流动的 `main` 分支），强制校验 `SHA256SUMS.txt`、GitHub API `digest`（如有）、逐文件 SHA-256 与总清单摘要；拒绝草稿、预发布与降级版本。
+     - **可选局域网直传（默认关闭）**：仅当用户在「同步设置」中手动开启「允许局域网直传热更新」、确认安全风险提示且组内口令一致（≥ 6 位且非 `token`）时，才尝试从同口令局域网节点拉取更新包；局域网直传仅能验证口令鉴权与传输完整性，无法验证官方签名，请仅在完全可信的家庭/办公内网开启。
 5. **绝不上报的字段**：
    - `projectName`、`projectPath`、`conversationId`、`error`、`retryErrors`、`accountEmail`、`deviceId`、Refresh Token 及任何系统钥匙串内容。
 
@@ -180,8 +187,10 @@ bash scripts/uninstall.sh --purge-data
 - **Read-only Local Scope**: Reads Powertools caches under `~/.gemini/antigravity/plugin_data/agy-powertools/` read-only (stripping email/name/avatar/tier metadata). If Powertools is absent or empty, falls back read-only to `~/.gemini/antigravity/conversations/*.db` (and CLI DBs) using `immutable=1` / temporary read-only copies.
 - **Private Write Scope**: Writes only to `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/` (`config.json`, `lan-mesh.sqlite`, `native-usage-cache.json`, `update-state.json`).
 - **UI & Components**: Registers 1 token-authenticated `127.0.0.1` Sidecar (listening on `ANTIGRAVITY_SIDECAR_WEB_PORT`) and 1 Skill (`skills/family-usage/SKILL.md`). Optionally mounts a pure-DOM tab into Powertools via loopback-only CDP (`PTMOD_FU_DISABLE_INLINE=1` disables it). Zero hooks, zero `innerHTML`/`eval`, zero keyring/OAuth/Refresh Token access.
-- **Network Disclosure**:
-  - LAN P2P (default, `UDP 41234` multicast `TTL=1` + broadcast HMAC-SHA256 beacons; `TCP 18787` Bearer-auth `/lan/snapshot`, `/lan/gossip`, `/lan/bundle`). Change the default `token` on untrusted or public Wi-Fi.
+- **Network & Shared Data Disclosure**:
+  - **Fresh installs ship with an empty `familyToken` and bind NO LAN ports** until the user sets a custom token (recommended >= 6 chars; one-click random token generator built in).
+  - Once configured in `lan` / `both` mode, listens on **`0.0.0.0:41234`** (UDP multicast `239.255.77.77` `TTL=1` + broadcast HMAC-SHA256 beacons) and **`0.0.0.0:18787`** (TCP fallback random port, Bearer-auth `/lan/snapshot` and `/lan/gossip`).
+  - **Shared fields between members**: anonymous member profile (`memberId`, `memberName`, `memberColor`, `pluginVersion`, `updatedAtMs`), hourly/10-minute aggregated usage buckets (`bucketStartMs`, `source`, `model`, request/success/error/retry counts, input/cacheRead/output tokens, estimated cost), and anonymized quota pool snapshots (`poolKey`, `window`, `remainingFraction`, `resetTimeMs`, `cycleStartMs`, `sampledAtMs`). Never shares paths, conversation IDs, error text, emails, or credentials.
   - Optional Hub mode contacts only the user-configured `Hub URL`.
-  - Explicit user-click one-click update (never silent) fetches allowlisted code paths from a newer LAN peer or falls back to `https://api.github.com` and `https://raw.githubusercontent.com` (`AtWhuhu/agy-powertools-mods-family-usage`) with strict per-file and manifest SHA-256 verification.
+  - **Explicit user-click updates (never silent)**: Defaults strictly to fixed GitHub Releases (`api.github.com/.../releases/latest` -> `family-usage-bundle-v<ver>.json` + `SHA256SUMS.txt` + API `digest` verification, never reading floating `main`). Optional LAN `/lan/bundle` direct transfer is **OFF by default** (`403`), requires explicit opt-in with an inline risk warning and a matching non-default custom token (>= 6 chars), and should only be enabled on trusted private networks.
 - **Uninstall**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -PurgeData` (Windows) or `bash scripts/uninstall.sh --purge-data` (macOS/Linux).

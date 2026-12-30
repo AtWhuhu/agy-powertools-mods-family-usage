@@ -242,8 +242,8 @@ test('E2E LAN P2P: quota snapshots relay to peer without Powertools and aggregat
   const sB = await startSidecarServer({ port: 0, token: 'tB', home: root, powertoolsDataDir: ptB, pluginDataDir: dataB, enableScheduler: false, enableLanUdp: false, enableCdpInline: false, lanBindHost: '127.0.0.1' });
 
   try {
-    await sA.dispatchRpc('save-config', { syncMode: 'lan', memberId: 'peer-a', memberName: '匿名-aaaa', lanPeerPort: 0 });
-    await sB.dispatchRpc('save-config', { syncMode: 'lan', memberId: 'peer-b', memberName: '匿名-bbbb', lanPeerPort: 0, manualPeers: `127.0.0.1:${sA.lanNode.listenPort}` });
+    await sA.dispatchRpc('save-config', { syncMode: 'lan', memberId: 'peer-a', memberName: '匿名-aaaa', familyToken: 'quota-test-secret', lanPeerPort: 0 });
+    await sB.dispatchRpc('save-config', { syncMode: 'lan', memberId: 'peer-b', memberName: '匿名-bbbb', familyToken: 'quota-test-secret', lanPeerPort: 0, manualPeers: `127.0.0.1:${sA.lanNode.listenPort}` });
 
     const syncB = await sB.dispatchRpc('sync', {});
     assert.equal(syncB.peersSynced, 1);

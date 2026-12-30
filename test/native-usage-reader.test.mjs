@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { hostname, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createConfigStore, generateAnonymousName } from '../lib/config-store.mjs';
+import { createConfigStore, generateAnonymousName, generateRandomFamilyToken, isWeakDefaultToken } from '../lib/config-store.mjs';
 import { readNativeAntigravityUsage } from '../lib/native-usage-reader.mjs';
 import { readPowertoolsUsage } from '../lib/usage-reader.mjs';
 
@@ -284,6 +284,24 @@ test('config-store defaults to anonymous name, migrates legacy OS identity, and 
     customStore.update({ randomizeAnonymousName: true });
     assert.match(customStore.getPublicConfig().memberName, /^匿名-[0-9a-f]{4}$/);
     assert.equal(customStore.getPublicConfig().nameCustomized, false);
+
+    // 5. 新装默认无口令且不开启局域网直传；旧版弱口令 token 标记提醒且禁止开启局域网直传
+    assert.equal(freshCfg.hasFamilyToken, false);
+    assert.equal(freshCfg.usingWeakDefaultToken, false);
+    assert.equal(freshCfg.allowLanBundleUpdate, false);
+    assert.equal(migrated.usingWeakDefaultToken, true);
+    assert.equal(migrated.allowLanBundleUpdate, false);
+    assert.throws(() => migratedStore.update({ allowLanBundleUpdate: true }), /口令/);
+
+    // 6. generateRandomFamilyToken 生成至少 6 位高熵自定义口令
+    const randTok = generateRandomFamilyToken();
+    assert.match(randTok, /^fu-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$/);
+    assert.equal(isWeakDefaultToken(randTok), false);
+    assert.equal(isWeakDefaultToken('token'), true);
+    assert.equal(isWeakDefaultToken('12345'), true);
+    migratedStore.update({ familyToken: randTok, allowLanBundleUpdate: true });
+    assert.equal(migratedStore.getPublicConfig().usingWeakDefaultToken, false);
+    assert.equal(migratedStore.getPublicConfig().allowLanBundleUpdate, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

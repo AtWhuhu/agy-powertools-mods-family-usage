@@ -15,11 +15,11 @@ import {
   resolveDateRange,
   summarizeBuckets
 } from '../../lib/aggregator.mjs';
-import { createConfigStore } from '../../lib/config-store.mjs';
+import { createConfigStore, isWeakDefaultToken } from '../../lib/config-store.mjs';
 import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
 import {
   buildLocalPluginBundle,
-  fetchBundleFromGitHub,
+  fetchBundleFromGitHubRelease,
   fetchBundleFromLanPeer,
   readUpdateState,
   stageAndSpawnHotUpdate,
@@ -614,8 +614,8 @@ export async function startSidecarServer({
         let sourceLabel = '';
         const attemptErrors = [];
 
-        // 优先从局域网在线且版本更高的伙伴节点直传白名单更新包（免翻墙）
-        if (lanNode && cfg.familyToken) {
+        // 仅在用户显式开启「允许局域网直传热更新」且使用强自定义口令时，才尝试从局域网伙伴拉取更新包
+        if (cfg.allowLanBundleUpdate === true && !isWeakDefaultToken(cfg.familyToken) && lanNode) {
           const peers = lanNode.getStatus().peers || [];
           const memberVerMap = new Map(
             meshStore.exportSnapshot().members.map(m => [m.memberId, m.pluginVersion || ''])
@@ -653,22 +653,22 @@ export async function startSidecarServer({
           }
         }
 
-        // 无可用局域网新版节点时，兜底从 GitHub 官方仓库拉取并校验
+        // 默认（或未从局域网节点获取到有效新版时），从官方 GitHub 固定 Release 版本拉取并校验 SHA256SUMS.txt
         if (!chosenBundle) {
           try {
-            const rawBundle = await fetchBundleFromGitHub({
+            const rawBundle = await fetchBundleFromGitHubRelease({
               currentVersion: PLUGIN_VERSION,
               fetchImpl
             });
             const check = validatePluginBundle(rawBundle, { currentVersion: PLUGIN_VERSION });
             if (!check.ok) {
-              attemptErrors.push(`GitHub: ${check.error}`);
+              attemptErrors.push(`GitHub Release: ${check.error}`);
             } else {
               chosenBundle = rawBundle;
-              sourceLabel = 'github';
+              sourceLabel = 'github-release';
             }
           } catch (err) {
-            attemptErrors.push(`GitHub: ${err?.message || err}`);
+            attemptErrors.push(`GitHub Release: ${err?.message || err}`);
           }
         }
 

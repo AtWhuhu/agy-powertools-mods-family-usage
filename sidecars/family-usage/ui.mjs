@@ -1103,7 +1103,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
             const card = el('div', 'ptmod-fu-card');
             const hint = res.syncMode === 'hub'
               ? '尚未配置家庭汇总服务地址与口令。请先切换到「同步设置」填写，或在「本机用量」先查看当前设备数据。'
-              : '局域网 P2P 模式无需部署服务器：只需切换到「同步设置」填写与家人相同的「家庭口令」即可自动发现并互相同步。';
+              : '为保护公共网络隐私，新安装不会默认开放局域网端口（0.0.0.0）。请切换到「同步设置」生成或填写至少 6 位的自定义家庭口令，与家人保持一致即可自动发现并互相同步。';
             card.appendChild(el('div', 'ptmod-fu-empty', hint));
             const goBtn = el('button', 'ptmod-fu-btn ptmod-fu-btn-primary', '前往同步设置');
             goBtn.type = 'button';
@@ -1146,7 +1146,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
               hotBtn.textContent = '热更新中…';
               try {
                 const r = await api('/api/update', { method: 'POST', body: {} });
-                const srcLabel = r && r.source === 'lan-peer' ? '局域网直传' : 'GitHub';
+                const srcLabel = r && r.source === 'lan-peer' ? '局域网直传（可信内网）' : 'GitHub Release';
                 showNotice('已开始热更新至 v' + (r && r.targetVersion || noticeData.latestVersion) + '（' + srcLabel + '），约 4 秒后自动刷新…', 'ok');
                 setTimeout(() => { location.reload(); }, 4500);
               } catch (err) {
@@ -1189,6 +1189,17 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
             clear(familyPanel);
             const wrap = el('div', 'ptmod-fu-app');
             wrap.style.gap = '10px';
+            if (res.config && res.config.usingWeakDefaultToken) {
+              const weakBar = el('div', 'ptmod-fu-meta',
+                '安全提醒：当前仍在使用旧版默认弱口令（token），公共 Wi-Fi 下存在泄露风险。请前往「同步设置」更换为至少 6 位的自定义口令（更换前已禁用局域网直传更新）。'
+              );
+              weakBar.style.padding = '8px 12px';
+              weakBar.style.borderRadius = '8px';
+              weakBar.style.border = '1px solid color-mix(in srgb, var(--warning, #f59e0b) 45%, transparent)';
+              weakBar.style.background = 'color-mix(in srgb, var(--warning, #f59e0b) 12%, transparent)';
+              weakBar.style.color = 'var(--foreground)';
+              wrap.appendChild(weakBar);
+            }
             const upd = buildUpdateBanner(res.updateNotice, renderContent);
             if (upd) wrap.appendChild(upd);
             if (res.lan) wrap.appendChild(buildLanCard(res.lan, onDiscover));
@@ -1369,12 +1380,81 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           form.appendChild(lanWrap);
 
           const fToken = el('div', 'ptmod-fu-field');
-          fToken.appendChild(el('label', 'ptmod-fu-label', '家庭口令（默认 token，同局域网装完即连，可按需修改）'));
+          fToken.appendChild(el('label', 'ptmod-fu-label', '家庭口令（至少 6 位自定义口令，同组成员一致即可互连；新装默认不监听局域网）'));
+          const tokenRow = el('div', 'ptmod-fu-actions');
           const tokenInput = el('input', 'ptmod-fu-input');
           tokenInput.type = 'password';
-          tokenInput.placeholder = cfg.hasFamilyToken ? ('已保存 (' + cfg.familyTokenHint + ')，留空保持不变') : '留空或填写共享口令（默认 token）';
-          fToken.appendChild(tokenInput);
+          tokenInput.style.flex = '1';
+          tokenInput.placeholder = cfg.hasFamilyToken ? ('已保存 (' + cfg.familyTokenHint + ')，留空保持不变') : '填写至少 6 位自定义口令，或点击生成随机口令';
+          tokenRow.appendChild(tokenInput);
+          const genTokenBtn = el('button', 'ptmod-fu-btn', '生成随机口令');
+          genTokenBtn.type = 'button';
+          genTokenBtn.addEventListener('click', () => {
+            const buf = new Uint8Array(6);
+            crypto.getRandomValues(buf);
+            const hex = Array.from(buf, b => b.toString(16).padStart(2, '0')).join('');
+            tokenInput.type = 'text';
+            tokenInput.value = 'fu-' + hex.slice(0, 4) + '-' + hex.slice(4, 8) + '-' + hex.slice(8, 12);
+            showNotice('已生成随机口令，请复制分享给家庭组成员后点击「保存配置」。', 'info');
+          });
+          tokenRow.appendChild(genTokenBtn);
+          const copyTokenBtn = el('button', 'ptmod-fu-btn', '复制口令');
+          copyTokenBtn.type = 'button';
+          copyTokenBtn.addEventListener('click', async () => {
+            const val = tokenInput.value.trim();
+            if (!val) {
+              showNotice('请先输入或生成口令后再复制。', 'info');
+              return;
+            }
+            try {
+              await navigator.clipboard.writeText(val);
+              showNotice('已复制口令，请安全分享给可信的家庭组成员。', 'ok');
+            } catch {
+              showNotice('复制失败，请手动选中输入框复制。', 'error');
+            }
+          });
+          tokenRow.appendChild(copyTokenBtn);
+          fToken.appendChild(tokenRow);
+          if (cfg.usingWeakDefaultToken) {
+            const weakWarn = el('div', 'ptmod-fu-meta',
+              '安全提醒：当前仍在使用旧版公开弱口令（token），在公共 Wi-Fi 下存在泄露风险，建议尽快更换为至少 6 位的自定义口令（更换前已强制禁用局域网直传更新）。'
+            );
+            weakWarn.style.padding = '8px 10px';
+            weakWarn.style.borderRadius = '8px';
+            weakWarn.style.border = '1px solid color-mix(in srgb, var(--warning, #f59e0b) 45%, transparent)';
+            weakWarn.style.background = 'color-mix(in srgb, var(--warning, #f59e0b) 12%, transparent)';
+            weakWarn.style.color = 'var(--foreground)';
+            fToken.appendChild(weakWarn);
+          }
           form.appendChild(fToken);
+
+          const lanBundleToggleRow = el('label', 'ptmod-fu-toggle');
+          lanBundleToggleRow.appendChild(el('span', '', '允许局域网直传热更新（默认关闭，仅限可信内网）'));
+          const lanBundleCheck = document.createElement('input');
+          lanBundleCheck.type = 'checkbox';
+          lanBundleCheck.checked = Boolean(cfg.allowLanBundleUpdate);
+          lanBundleToggleRow.appendChild(lanBundleCheck);
+          form.appendChild(lanBundleToggleRow);
+
+          const lanBundleRiskBox = el('div', 'ptmod-fu-meta', '');
+          lanBundleRiskBox.style.padding = '8px 10px';
+          lanBundleRiskBox.style.borderRadius = '8px';
+          const syncLanBundleRiskBox = () => {
+            if (lanBundleCheck.checked) {
+              lanBundleRiskBox.textContent = '安全风险提示：开启后允许局域网内同口令节点互传更新包（免翻墙）。局域网直传仅依赖家庭口令鉴权与传输校验，无法验证代码是否来自官方发布——请仅在完全可信的家庭或办公内网开启，并确保口令唯一且保密（严禁在公共 Wi-Fi 使用）。若无法保证环境可信，请保持关闭，仅走官方 GitHub Release 更新。';
+              lanBundleRiskBox.style.border = '1px solid color-mix(in srgb, var(--warning, #f59e0b) 45%, transparent)';
+              lanBundleRiskBox.style.background = 'color-mix(in srgb, var(--warning, #f59e0b) 12%, transparent)';
+              lanBundleRiskBox.style.color = 'var(--foreground)';
+            } else {
+              lanBundleRiskBox.textContent = '默认关闭：点击「一键热更新」时仅从官方 GitHub Release 固定版本拉取并校验 SHA256SUMS.txt 与 API digest。';
+              lanBundleRiskBox.style.border = '1px solid var(--border)';
+              lanBundleRiskBox.style.background = 'transparent';
+              lanBundleRiskBox.style.color = 'var(--muted-foreground)';
+            }
+          };
+          lanBundleCheck.addEventListener('change', syncLanBundleRiskBox);
+          syncLanBundleRiskBox();
+          form.appendChild(lanBundleRiskBox);
 
           const toggleRow = el('label', 'ptmod-fu-toggle');
           toggleRow.appendChild(el('span', '', '后台自动定时同步'));
@@ -1464,16 +1544,18 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
                 manualPeers: manualInput.value,
                 autoSync: autoCheck.checked,
                 syncIntervalMinutes: Number(intInput.value) || 5,
-                syncLookbackDays: Number(daysInput.value) || 30
+                syncLookbackDays: Number(daysInput.value) || 30,
+                allowLanBundleUpdate: lanBundleCheck.checked
               };
               if (rolledAnonymous) payload.nameCustomized = false;
               if (tokenInput.value.trim()) payload.familyToken = tokenInput.value.trim();
               const saved = await api('/api/config', { method: 'POST', body: payload });
               updateStatusDot(saved.config);
+              tokenInput.type = 'password';
               tokenInput.value = '';
               tokenInput.placeholder = saved.config.hasFamilyToken
                 ? ('已保存 (' + saved.config.familyTokenHint + ')，留空保持不变')
-                : '留空或填写共享口令（默认 token）';
+                : '填写至少 6 位自定义口令，或点击生成随机口令';
               showNotice('配置已保存，局域网 P2P / 自动同步已更新。', 'ok');
             } catch (err) {
               showNotice('保存失败：' + (err?.message || err), 'error');
