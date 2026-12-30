@@ -53,7 +53,7 @@ async function main() {
   const configStore = createConfigStore({ dataDir });
   const cfg = configStore.get();
   const trackedAccount = typeof flags.account === 'string' ? flags.account.trim() : cfg.trackedAccount;
-  const accountLabel = cfg.shareAccountLabel === true
+  const accountLabel = cfg.shareAccountLabel !== false
     ? (trackedAccount ? maskAccountEmail(trackedAccount) : '全部账号')
     : '';
 

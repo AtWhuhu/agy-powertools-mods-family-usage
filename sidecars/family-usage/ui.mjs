@@ -1316,7 +1316,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           shareAcctRow.appendChild(el('span', '', '向家庭组展示筛选账号（脱敏，如 su***@gmail.com）'));
           const shareAcctCheck = document.createElement('input');
           shareAcctCheck.type = 'checkbox';
-          shareAcctCheck.checked = cfg.shareAccountLabel === true;
+          shareAcctCheck.checked = cfg.shareAccountLabel !== false;
           shareAcctRow.appendChild(shareAcctCheck);
           fTracked.appendChild(shareAcctRow);
           fTracked.appendChild(el('div', 'ptmod-fu-meta',
