@@ -49,14 +49,21 @@ async function main() {
   const rangePreset = typeof flags.range === 'string' ? flags.range : 'cycle';
   const source = typeof flags.source === 'string' ? flags.source : 'all';
 
+  const configStore = createConfigStore({ dataDir });
+  const cfg = configStore.get();
+  const trackedAccount = typeof flags.account === 'string' ? flags.account.trim() : cfg.trackedAccount;
+
   if (cmd === 'local') {
     const now = Date.now();
-    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs: 0 });
+    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs: 0, trackedAccount });
     if (!usage.available) {
       console.error(JSON.stringify({ ok: false, error: `未找到本机用量数据: ${usage.reason}` }));
       process.exit(1);
     }
-    const cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir }), { now });
+    const cycleWindows = resolveResetCycleWindows(
+      readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, trackedAccount }),
+      { now }
+    );
     const range = resolveDateRange(rangePreset, { now, oldestTimestampMs: usage.oldestTimestampMs || 0, cycleWindows });
     const isExactCycle = range.preset === 'cycle' || range.preset === 'cycle-5h';
     const filteredRecords = isExactCycle
@@ -67,6 +74,8 @@ async function main() {
     console.log(JSON.stringify({
       ok: true,
       cacheSource: usage.source,
+      accountFiltered: Boolean(trackedAccount),
+      reason: usage.reason || '',
       range,
       summary,
       sampleBucket: buckets.length ? buckets[buckets.length - 1] : null
@@ -74,23 +83,20 @@ async function main() {
     return;
   }
 
-  const configStore = createConfigStore({ dataDir });
-  const cfg = configStore.get();
-
   if (cmd === 'sync') {
     if (!cfg.familyToken) {
       console.error(JSON.stringify({ ok: false, error: '尚未配置家庭口令（FAMILY_TOKEN），请在右侧栏 Family Usage → 同步设置中填写' }));
       process.exit(1);
     }
     const sinceMs = Date.now() - cfg.syncLookbackDays * DAY_MS;
-    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs });
+    const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs, trackedAccount });
     if (!usage.available) {
       console.error(JSON.stringify({ ok: false, error: `未找到本机用量数据: ${usage.reason}` }));
       process.exit(1);
     }
     const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
     const fineBuckets = aggregateRecordsToFineBuckets(usage.records, { sinceMs: Date.now() - 18 * HOUR_MS });
-    const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir });
+    const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, trackedAccount });
     const now = Date.now();
     let accepted = buckets.length;
     let peersSynced = 0;
@@ -173,8 +179,8 @@ async function main() {
       const meshStore = createLanMeshStore({ dataDir });
       try {
         const sinceMs = now - cfg.syncLookbackDays * DAY_MS;
-        const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs });
-        const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir });
+        const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs, trackedAccount });
+        const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, trackedAccount });
         if (usage.available) {
           const buckets = aggregateRecordsToHourlyBuckets(usage.records, { sinceMs });
           const fineBuckets = aggregateRecordsToFineBuckets(usage.records, { sinceMs: now - 18 * HOUR_MS });
@@ -203,7 +209,7 @@ async function main() {
       }
     }
 
-    const cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir }), { now });
+    const cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, trackedAccount }), { now });
     const range = resolveDateRange(rangePreset, { now, oldestTimestampMs: 0, cycleWindows });
     const startMs = rangePreset === 'all' ? 0 : range.startMs;
 

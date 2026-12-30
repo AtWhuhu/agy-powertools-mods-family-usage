@@ -15,6 +15,7 @@ import {
   resolveDateRange,
   summarizeBuckets
 } from '../../lib/aggregator.mjs';
+import { listLocalAccounts } from '../../lib/account-filter.mjs';
 import { createConfigStore, isWeakDefaultToken } from '../../lib/config-store.mjs';
 import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
 import {
@@ -167,9 +168,14 @@ export async function startSidecarServer({
       antigravityDataDir,
       antigravityCliDataDir,
       nativeCacheDir: dataDir,
-      sinceMs
+      sinceMs,
+      trackedAccount: cfg.trackedAccount
     });
-    const quotaSnapshots = readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, home });
+    const quotaSnapshots = readLocalQuotaSnapshots({
+      powertoolsDataDir: ptDir,
+      home,
+      trackedAccount: cfg.trackedAccount
+    });
     if (!usage.available) {
       // 即使本机尚未生成任何用量数据，也登记自身到成员列表（0 次请求），避免在线节点在排行里消失
       meshStore.upsertLocalMember(
@@ -390,12 +396,15 @@ export async function startSidecarServer({
     ok: true,
     version: PLUGIN_VERSION,
     config: configStore.getPublicConfig(),
+    localAccounts: listLocalAccounts({ powertoolsDataDir: ptDir, home }),
     lan: getLanStatus(),
     updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, meshStore.exportSnapshot().members)
   });
 
   const saveConfigPayload = async body => {
-    const prevMemberId = configStore.get().memberId;
+    const prevCfg = configStore.get();
+    const prevMemberId = prevCfg.memberId;
+    const prevTrackedAccount = prevCfg.trackedAccount;
     const patch = { ...(body && typeof body === 'object' ? body : {}) };
     if (Object.hasOwn(patch, 'hubUrl') && typeof patch.hubUrl === 'string' && patch.hubUrl.trim()) {
       const normalized = normalizeHubUrl(patch.hubUrl);
@@ -411,12 +420,15 @@ export async function startSidecarServer({
     if (updated.memberId !== prevMemberId) {
       try { meshStore.deleteMember(prevMemberId); } catch { /* ignore */ }
       try { refreshLocalIntoMesh({ force: true }); } catch { /* ignore */ }
+    } else if (updated.trackedAccount !== prevTrackedAccount) {
+      try { refreshLocalIntoMesh({ force: true }); } catch { /* ignore */ }
     }
     await reconcileLanNode();
     resetScheduler();
     return {
       ok: true,
       config: configStore.getPublicConfig(),
+      localAccounts: listLocalAccounts({ powertoolsDataDir: ptDir, home }),
       lan: getLanStatus()
     };
   };
@@ -432,17 +444,22 @@ export async function startSidecarServer({
 
   const getLocalPayload = ({ range: preset = 'cycle', source = 'all' } = {}) => {
     const now = Date.now();
+    const cfg = configStore.get();
     const usage = readPowertoolsUsage({
       home,
       powertoolsDataDir: ptDir,
       antigravityDataDir,
       antigravityCliDataDir,
       nativeCacheDir: dataDir,
-      sinceMs: 0
+      sinceMs: 0,
+      trackedAccount: cfg.trackedAccount
     });
     let cycleWindows = meshStore.getResetCycleWindows({ now });
     if (!cycleWindows.weekly.found && !cycleWindows['5h'].found) {
-      cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, home }), { now });
+      cycleWindows = resolveResetCycleWindows(
+        readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, home, trackedAccount: cfg.trackedAccount }),
+        { now }
+      );
     }
     const range = resolveDateRange(preset, { now, oldestTimestampMs: usage.oldestTimestampMs || 0, cycleWindows });
     const isExactCycle = range.preset === 'cycle' || range.preset === 'cycle-5h';
@@ -561,7 +578,10 @@ export async function startSidecarServer({
         config: configStore.getPublicConfig()
       };
     }
-    const cycleWindows = resolveResetCycleWindows(readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, home }), { now });
+    const cycleWindows = resolveResetCycleWindows(
+      readLocalQuotaSnapshots({ powertoolsDataDir: ptDir, home, trackedAccount: cfg.trackedAccount }),
+      { now }
+    );
     const range = resolveDateRange(preset, { now, oldestTimestampMs: 0, cycleWindows });
     const startMs = preset === 'all' ? 0 : range.startMs;
     const data = await fetchFamilySummary({
