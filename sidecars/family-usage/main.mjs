@@ -15,7 +15,7 @@ import {
   resolveDateRange,
   summarizeBuckets
 } from '../../lib/aggregator.mjs';
-import { listLocalAccounts } from '../../lib/account-filter.mjs';
+import { listLocalAccounts, maskAccountEmail } from '../../lib/account-filter.mjs';
 import { createConfigStore, isWeakDefaultToken } from '../../lib/config-store.mjs';
 import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
 import {
@@ -176,6 +176,9 @@ export async function startSidecarServer({
       home,
       trackedAccount: cfg.trackedAccount
     });
+    const accountLabel = cfg.shareAccountLabel === true
+      ? (cfg.trackedAccount ? maskAccountEmail(cfg.trackedAccount) : '全部账号')
+      : '';
     if (!usage.available) {
       // 即使本机尚未生成任何用量数据，也登记自身到成员列表（0 次请求），避免在线节点在排行里消失
       meshStore.upsertLocalMember(
@@ -183,7 +186,8 @@ export async function startSidecarServer({
           memberId: cfg.memberId,
           memberName: cfg.memberName,
           memberColor: cfg.memberColor,
-          pluginVersion: PLUGIN_VERSION
+          pluginVersion: PLUGIN_VERSION,
+          accountLabel
         },
         [],
         now,
@@ -199,7 +203,8 @@ export async function startSidecarServer({
         memberId: cfg.memberId,
         memberName: cfg.memberName,
         memberColor: cfg.memberColor,
-        pluginVersion: PLUGIN_VERSION
+        pluginVersion: PLUGIN_VERSION,
+        accountLabel
       },
       buckets,
       now,
@@ -405,6 +410,7 @@ export async function startSidecarServer({
     const prevCfg = configStore.get();
     const prevMemberId = prevCfg.memberId;
     const prevTrackedAccount = prevCfg.trackedAccount;
+    const prevShareAccountLabel = prevCfg.shareAccountLabel;
     const patch = { ...(body && typeof body === 'object' ? body : {}) };
     if (Object.hasOwn(patch, 'hubUrl') && typeof patch.hubUrl === 'string' && patch.hubUrl.trim()) {
       const normalized = normalizeHubUrl(patch.hubUrl);
@@ -420,8 +426,8 @@ export async function startSidecarServer({
     if (updated.memberId !== prevMemberId) {
       try { meshStore.deleteMember(prevMemberId); } catch { /* ignore */ }
       try { refreshLocalIntoMesh({ force: true, replaceBuckets: true }); } catch { /* ignore */ }
-    } else if (updated.trackedAccount !== prevTrackedAccount) {
-      try { refreshLocalIntoMesh({ force: true, replaceBuckets: true }); } catch { /* ignore */ }
+    } else if (updated.trackedAccount !== prevTrackedAccount || updated.shareAccountLabel !== prevShareAccountLabel) {
+      try { refreshLocalIntoMesh({ force: true, replaceBuckets: updated.trackedAccount !== prevTrackedAccount }); } catch { /* ignore */ }
     }
     await reconcileLanNode();
     resetScheduler();

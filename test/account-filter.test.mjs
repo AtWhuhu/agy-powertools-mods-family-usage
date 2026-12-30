@@ -5,11 +5,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   listLocalAccounts,
+  maskAccountEmail,
   normalizeAccountEmail,
   readAccountTimeline,
-  resolveAccountAt
+  resolveAccountAt,
+  sanitizeAccountLabel
 } from '../lib/account-filter.mjs';
 import { createConfigStore } from '../lib/config-store.mjs';
+import { validateGossipPayload } from '../lib/lan-p2p.mjs';
 import { createLanMeshStore } from '../lib/lan-store.mjs';
 import { readLocalQuotaSnapshots } from '../lib/quota-estimator.mjs';
 import { readPowertoolsUsage } from '../lib/usage-reader.mjs';
@@ -274,6 +277,46 @@ test('lan-store upsertLocalMember clears stale buckets when replaceBuckets is tr
     snap = store.exportSnapshot();
     assert.equal(snap.buckets.length, 1);
     assert.equal(snap.buckets[0].hourMs, h1);
+  } finally {
+    store.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('maskAccountEmail and sanitizeAccountLabel mask raw emails and keep safe labels', () => {
+  assert.equal(maskAccountEmail('sunny@gmail.com'), 'su***@gmail.com');
+  assert.equal(maskAccountEmail('ab@gmail.com'), 'a***@gmail.com');
+  assert.equal(maskAccountEmail('A@gmail.com'), 'a***@gmail.com');
+  assert.equal(maskAccountEmail('not-email'), '');
+
+  assert.equal(sanitizeAccountLabel('su***@gmail.com'), 'su***@gmail.com');
+  assert.equal(sanitizeAccountLabel('sunny@gmail.com'), 'su***@gmail.com');
+  assert.equal(sanitizeAccountLabel('全部账号'), '全部账号');
+  assert.equal(sanitizeAccountLabel(''), '');
+});
+
+test('lan-store and validateGossipPayload preserve masked accountLabel and stay compatible with legacy peers', () => {
+  const dataDir = makeTempDir();
+  const store = createLanMeshStore({ dataDir });
+  try {
+    const now = Date.UTC(2026, 6, 1, 12, 0, 0);
+    const validated = validateGossipPayload({
+      schemaVersion: 1,
+      members: [
+        { memberId: 'member-new01', memberName: 'new', memberColor: '#ec4899', pluginVersion: '1.4.0', accountLabel: 'sunny@gmail.com', updatedAtMs: now, lastSyncedAtMs: now },
+        { memberId: 'member-old01', memberName: 'old', memberColor: '#3b82f6', pluginVersion: '1.4.0', updatedAtMs: now, lastSyncedAtMs: now }
+      ],
+      buckets: []
+    });
+    assert.equal(validated.ok, true);
+    assert.equal(validated.value.members[0].accountLabel, 'su***@gmail.com');
+    assert.equal(validated.value.members[1].accountLabel, '');
+
+    store.mergeGossip(validated.value);
+    const summary = store.getFamilySummary({ now });
+    const byId = new Map(summary.members.map(m => [m.memberId, m]));
+    assert.equal(byId.get('member-new01').accountLabel, 'su***@gmail.com');
+    assert.equal(byId.get('member-old01').accountLabel, '');
   } finally {
     store.close();
     rmSync(dataDir, { recursive: true, force: true });

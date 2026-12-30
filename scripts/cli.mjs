@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { maskAccountEmail } from '../lib/account-filter.mjs';
 import {
   DAY_MS,
   HOUR_MS,
@@ -52,6 +53,9 @@ async function main() {
   const configStore = createConfigStore({ dataDir });
   const cfg = configStore.get();
   const trackedAccount = typeof flags.account === 'string' ? flags.account.trim() : cfg.trackedAccount;
+  const accountLabel = cfg.shareAccountLabel === true
+    ? (trackedAccount ? maskAccountEmail(trackedAccount) : '全部账号')
+    : '';
 
   if (cmd === 'local') {
     const now = Date.now();
@@ -110,11 +114,12 @@ async function main() {
             memberId: cfg.memberId,
             memberName: cfg.memberName,
             memberColor: cfg.memberColor,
-            pluginVersion: PLUGIN_VERSION
+            pluginVersion: PLUGIN_VERSION,
+            accountLabel
           },
           buckets,
           now,
-          { fineBuckets, quotaSnapshots }
+          { fineBuckets, quotaSnapshots, replaceBuckets: Boolean(trackedAccount) }
         );
         const node = await createLanP2PNode({
           getConfig: () => cfg,
@@ -189,11 +194,12 @@ async function main() {
               memberId: cfg.memberId,
               memberName: cfg.memberName,
               memberColor: cfg.memberColor,
-              pluginVersion: PLUGIN_VERSION
+              pluginVersion: PLUGIN_VERSION,
+              accountLabel
             },
             buckets,
             now,
-            { fineBuckets, quotaSnapshots }
+            { fineBuckets, quotaSnapshots, replaceBuckets: Boolean(trackedAccount) }
           );
         }
         const cycleWindows = meshStore.getResetCycleWindows({ now });

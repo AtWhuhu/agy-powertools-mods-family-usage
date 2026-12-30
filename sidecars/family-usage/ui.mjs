@@ -1018,6 +1018,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           stats.appendChild(el('span', '', fmtTokens(m.totalTokens)));
           stats.appendChild(el('span', '', fmtUsd(m.costUsd)));
           stats.appendChild(el('span', '', '缓存 ' + (m.cacheHitPercent == null ? '-' : m.cacheHitPercent.toFixed(1) + '%')));
+          if (m.accountLabel) stats.appendChild(el('span', '', '账号 ' + m.accountLabel));
           if (m.topModelName) stats.appendChild(el('span', '', '主力 ' + m.topModelName));
           row.appendChild(stats);
 
@@ -1310,8 +1311,16 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           }
           trackedSelect.value = cfg.trackedAccount || '';
           fTracked.appendChild(trackedSelect);
+          const shareAcctRow = el('label', 'ptmod-fu-toggle');
+          shareAcctRow.style.marginTop = '6px';
+          shareAcctRow.appendChild(el('span', '', '向家庭组展示筛选账号（脱敏，如 su***@gmail.com）'));
+          const shareAcctCheck = document.createElement('input');
+          shareAcctCheck.type = 'checkbox';
+          shareAcctCheck.checked = cfg.shareAccountLabel === true;
+          shareAcctRow.appendChild(shareAcctCheck);
+          fTracked.appendChild(shareAcctRow);
           fTracked.appendChild(el('div', 'ptmod-fu-meta',
-            '多账号共用一台电脑时，可只选中家庭组共享账号；插件会按 Powertools account-timeline.json 仅在本机过滤请求与额度快照，同步数据仍不含任何账号信息。'
+            '多账号共用一台电脑时，可只选中家庭组共享账号。勾选上方开关后仅向同口令成员共享脱敏标签（不上传完整邮箱）。'
           ));
           form.appendChild(fTracked);
 
@@ -1584,6 +1593,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
                 syncIntervalMinutes: Number(intInput.value) || 5,
                 syncLookbackDays: Number(daysInput.value) || 30,
                 trackedAccount: trackedSelect.value,
+                shareAccountLabel: shareAcctCheck.checked,
                 allowLanBundleUpdate: lanBundleCheck.checked
               };
               if (rolledAnonymous) payload.nameCustomized = false;
