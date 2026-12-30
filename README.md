@@ -124,6 +124,7 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
      - `pricing.json`、`pricing-overrides.json`（缺失时回退至内置基准费率）
      - `settings.json`（仅读取 `language` 字段）
      - `quota-snapshots.json`、`quota-samples.json`（仅提取匿名化的额度池剩余比例、重置时间与周期起点，彻底丢弃邮箱/昵称/头像/账号标识）
+     - `account-timeline.json`（仅在用户主动配置 `trackedAccount` 时只读读取，用于在本机按切换时间线归属请求；完整邮箱仅存本机，绝不上传）
    - Antigravity 原生会话库（仅当未安装 Powertools 或缓存为空时自动兜底，以 `immutable=1` 或临时只读副本打开，绝不写入原库）：
      - `~/.gemini/antigravity/conversations/*.db`
      - `~/.gemini/antigravity-cli/conversations/*.db`（若存在）
@@ -143,7 +144,7 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
      - UDP 发现：绑定 **`0.0.0.0:41234`**，组播 `239.255.77.77:41234`（`TTL=1`，限本地子网）+ 子网广播；信标仅含成员代号/颜色/端口/时间戳/组指纹及 **HMAC-SHA256 签名**，不广播明文口令。
      - TCP Gossip：绑定 **`0.0.0.0:18787`**（端口占用时自动回退随机端口），开放 `/lan/snapshot` 与 `/lan/gossip`（使用由口令派生的 **SHA-256 Bearer 令牌** 鉴权）；`/lan/bundle` **默认返回 `403` 关闭**，仅在用户显式开启「允许局域网直传热更新」且使用至少 6 位非默认自定义口令时才对外提供。
    - **成员之间共享的具体字段**：
-     - 成员资料：`memberId`、`memberName`（默认匿名代号 `匿名-xxxx`）、`memberColor`、`pluginVersion`、`updatedAtMs`
+     - 成员资料：`memberId`、`memberName`（默认匿名代号 `匿名-xxxx`）、`memberColor`、`pluginVersion`、`updatedAtMs`；以及**默认关闭**的可选字段 `accountLabel`（仅在用户手动勾选「向家庭组展示筛选账号」时共享脱敏短标签，如 `su***@gmail.com` 或 `全部账号`）
      - 小时与 10 分钟聚合用量桶：`bucketStartMs`、`source`、`model`、`requests`、`success`、`errors`、`retryErrors`、`inputTokens`、`cacheReadTokens`、`outputTokens`、`cost`
      - 匿名化额度池水位：`poolKey`、`window`、`remainingFraction`、`resetTimeMs`、`cycleStartMs`、`sampledAtMs`（彻底剥离邮箱、昵称、头像与订阅等级）
    - **中心服务（`hub` / `both`）**：仅访问用户手动填写的 `Hub URL`（`/api/health`、`/api/sync`、`/api/summary`）。
@@ -184,13 +185,13 @@ bash scripts/uninstall.sh --purge-data
 **Family Usage for Powertools** (`agy-powertools-mods-family-usage`) is a zero-dependency Node.js 22+ companion plugin that aggregates anonymized hourly usage metrics (requests, tokens, cache hit rate, estimated cost, and shared 5h/weekly quota pool estimates) across family or small-team devices.
 
 - **Install**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1` (Windows) or `bash scripts/install.sh` (macOS/Linux) to copy the plugin side-by-side into `~/.gemini/config/plugins/agy-powertools-mods-family-usage/`. Never modifies `agy-powertools/` or `app.asar`.
-- **Read-only Local Scope**: Reads Powertools caches under `~/.gemini/antigravity/plugin_data/agy-powertools/` read-only (stripping email/name/avatar/tier metadata). If Powertools is absent or empty, falls back read-only to `~/.gemini/antigravity/conversations/*.db` (and CLI DBs) using `immutable=1` / temporary read-only copies.
+- **Read-only Local Scope**: Reads Powertools caches under `~/.gemini/antigravity/plugin_data/agy-powertools/` read-only (stripping email/name/avatar/tier metadata). Also reads `account-timeline.json` read-only solely when the user configures local `trackedAccount` filtering (raw email stays strictly local and is never uploaded). If Powertools is absent or empty, falls back read-only to `~/.gemini/antigravity/conversations/*.db` (and CLI DBs) using `immutable=1` / temporary read-only copies.
 - **Private Write Scope**: Writes only to `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/` (`config.json`, `lan-mesh.sqlite`, `native-usage-cache.json`, `update-state.json`).
 - **UI & Components**: Registers 1 token-authenticated `127.0.0.1` Sidecar (listening on `ANTIGRAVITY_SIDECAR_WEB_PORT`) and 1 Skill (`skills/family-usage/SKILL.md`). Optionally mounts a pure-DOM tab into Powertools via loopback-only CDP (`PTMOD_FU_DISABLE_INLINE=1` disables it). Zero hooks, zero `innerHTML`/`eval`, zero keyring/OAuth/Refresh Token access.
 - **Network & Shared Data Disclosure**:
   - **Fresh installs ship with an empty `familyToken` and bind NO LAN ports** until the user sets a custom token (recommended >= 6 chars; one-click random token generator built in).
   - Once configured in `lan` / `both` mode, listens on **`0.0.0.0:41234`** (UDP multicast `239.255.77.77` `TTL=1` + broadcast HMAC-SHA256 beacons) and **`0.0.0.0:18787`** (TCP fallback random port, Bearer-auth `/lan/snapshot` and `/lan/gossip`).
-  - **Shared fields between members**: anonymous member profile (`memberId`, `memberName`, `memberColor`, `pluginVersion`, `updatedAtMs`), hourly/10-minute aggregated usage buckets (`bucketStartMs`, `source`, `model`, request/success/error/retry counts, input/cacheRead/output tokens, estimated cost), and anonymized quota pool snapshots (`poolKey`, `window`, `remainingFraction`, `resetTimeMs`, `cycleStartMs`, `sampledAtMs`). Never shares paths, conversation IDs, error text, emails, or credentials.
+  - **Shared fields between members**: anonymous member profile (`memberId`, `memberName`, `memberColor`, `pluginVersion`, `updatedAtMs`, plus opt-in `accountLabel` which is **OFF by default** and only shares a strictly validated masked label such as `su***@gmail.com` when explicitly enabled by the user), hourly/10-minute aggregated usage buckets (`bucketStartMs`, `source`, `model`, request/success/error/retry counts, input/cacheRead/output tokens, estimated cost), and anonymized quota pool snapshots (`poolKey`, `window`, `remainingFraction`, `resetTimeMs`, `cycleStartMs`, `sampledAtMs`). Never shares paths, conversation IDs, error text, raw emails, or credentials.
   - Optional Hub mode contacts only the user-configured `Hub URL`.
   - **Explicit user-click updates (never silent)**: Defaults strictly to fixed GitHub Releases (`api.github.com/.../releases/latest` -> `family-usage-bundle-v<ver>.json` + `SHA256SUMS.txt` + API `digest` verification, never reading floating `main`). Optional LAN `/lan/bundle` direct transfer is **OFF by default** (`403`), requires explicit opt-in with an inline risk warning and a matching non-default custom token (>= 6 chars), and should only be enabled on trusted private networks.
 - **Uninstall**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -PurgeData` (Windows) or `bash scripts/uninstall.sh --purge-data` (macOS/Linux).

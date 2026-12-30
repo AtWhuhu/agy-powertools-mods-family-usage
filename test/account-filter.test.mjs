@@ -24,6 +24,8 @@ function makeTempDir(prefix = 'fu-acct-test-') {
 test('normalizeAccountEmail cleans valid emails and rejects invalid inputs', () => {
   assert.equal(normalizeAccountEmail('  Family@Example.COM \n'), 'family@example.com');
   assert.equal(normalizeAccountEmail('not-an-email'), '');
+  assert.equal(normalizeAccountEmail('a@b@c.com'), '');
+  assert.equal(normalizeAccountEmail('alice@corp.com extra'), '');
   assert.equal(normalizeAccountEmail(''), '');
   assert.equal(normalizeAccountEmail(null), '');
 });
@@ -230,6 +232,8 @@ test('config store persists and validates trackedAccount', () => {
     const store = createConfigStore({ dataDir });
     assert.equal(store.get().trackedAccount, '');
     assert.equal(store.getPublicConfig().trackedAccount, '');
+    assert.equal(store.get().shareAccountLabel, false);
+    assert.equal(store.getPublicConfig().shareAccountLabel, false);
 
     store.update({ trackedAccount: '  Family@Example.COM ' });
     assert.equal(store.get().trackedAccount, 'family@example.com');
@@ -290,7 +294,11 @@ test('maskAccountEmail and sanitizeAccountLabel mask raw emails and keep safe la
   assert.equal(maskAccountEmail('not-email'), '');
 
   assert.equal(sanitizeAccountLabel('su***@gmail.com'), 'su***@gmail.com');
+  assert.equal(sanitizeAccountLabel('A***@gmail.com'), 'a***@gmail.com');
   assert.equal(sanitizeAccountLabel('sunny@gmail.com'), 'su***@gmail.com');
+  assert.equal(sanitizeAccountLabel('realname***@company.com'), 're***@company.com');
+  assert.equal(sanitizeAccountLabel('alice@corp.com ***@x'), '');
+  assert.equal(sanitizeAccountLabel('arbitrary-text'), '');
   assert.equal(sanitizeAccountLabel('全部账号'), '全部账号');
   assert.equal(sanitizeAccountLabel(''), '');
 });

@@ -176,7 +176,7 @@ export async function startSidecarServer({
       home,
       trackedAccount: cfg.trackedAccount
     });
-    const accountLabel = cfg.shareAccountLabel !== false
+    const accountLabel = cfg.shareAccountLabel === true
       ? (cfg.trackedAccount ? maskAccountEmail(cfg.trackedAccount) : '全部账号')
       : '';
     if (!usage.available) {

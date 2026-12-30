@@ -1316,11 +1316,11 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           shareAcctRow.appendChild(el('span', '', '向家庭组展示筛选账号（脱敏，如 su***@gmail.com）'));
           const shareAcctCheck = document.createElement('input');
           shareAcctCheck.type = 'checkbox';
-          shareAcctCheck.checked = cfg.shareAccountLabel !== false;
+          shareAcctCheck.checked = cfg.shareAccountLabel === true;
           shareAcctRow.appendChild(shareAcctCheck);
           fTracked.appendChild(shareAcctRow);
           fTracked.appendChild(el('div', 'ptmod-fu-meta',
-            '多账号共用一台电脑时，可只选中家庭组共享账号。勾选上方开关后仅向同口令成员共享脱敏标签（不上传完整邮箱）。'
+            '默认关闭（不共享任何账号信息）。多账号共用时可仅选中家庭组共享账号；手动勾选上方开关后仅向同口令成员共享脱敏标签。若其他成员已同步过旧桶，可配合更换成员 ID 以彻底隔离。'
           ));
           form.appendChild(fTracked);
 
