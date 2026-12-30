@@ -437,6 +437,10 @@ export async function startSidecarServer({
   };
 
   const createQuotaAdminPayload = () => {
+    const existingCfg = configStore.get();
+    if (existingCfg.trustedAdminPublicKey) {
+      throw Object.assign(new Error('本组已固定管理员，不可重复生成或覆盖'), { statusCode: 409 });
+    }
     const kp = generateAdminKeyPair();
     configStore.update({
       adminPrivateKey: kp.privateKey,
@@ -447,38 +451,6 @@ export async function startSidecarServer({
       config: configStore.getPublicConfig(),
       adminPublicKey: kp.publicKey,
       fingerprint: kp.fingerprint,
-      quotaPolicy: meshStore.getQuotaPolicy()
-    };
-  };
-
-  const revokeQuotaAdminPayload = body => {
-    const patch = { adminPrivateKey: '' };
-    if (body?.clearTrust === true) {
-      patch.trustedAdminPublicKey = '';
-      meshStore.clearQuotaPolicy();
-    }
-    configStore.update(patch);
-    return {
-      ok: true,
-      config: configStore.getPublicConfig(),
-      quotaPolicy: meshStore.getQuotaPolicy()
-    };
-  };
-
-  const trustQuotaAdminPayload = body => {
-    const rawPub = typeof body?.trustedAdminPublicKey === 'string' ? body.trustedAdminPublicKey.trim() : '';
-    const updated = configStore.update({ trustedAdminPublicKey: rawPub });
-    if (body?.resetPolicy === true || !rawPub) {
-      meshStore.clearQuotaPolicy();
-    } else {
-      const existing = meshStore.getQuotaPolicy();
-      if (existing && existing.adminPublicKey !== updated.trustedAdminPublicKey) {
-        meshStore.clearQuotaPolicy();
-      }
-    }
-    return {
-      ok: true,
-      config: configStore.getPublicConfig(),
       quotaPolicy: meshStore.getQuotaPolicy()
     };
   };
@@ -868,8 +840,6 @@ export async function startSidecarServer({
       case 'lan-discover': return lanDiscoverPayload();
       case 'lan-delete-member': return deleteLanMemberPayload(params.memberId);
       case 'quota-policy-create-admin': return createQuotaAdminPayload();
-      case 'quota-policy-revoke-admin': return revokeQuotaAdminPayload(params);
-      case 'quota-policy-trust': return trustQuotaAdminPayload(params);
       case 'quota-policy-save': return saveQuotaPolicyPayload(params);
       case 'quota-policy-dismiss-warn': return dismissQuotaWarnPayload(params);
       case 'apply-update': return applyUpdatePayload();
@@ -962,18 +932,6 @@ export async function startSidecarServer({
 
       if (req.method === 'POST' && url.pathname === '/api/quota-policy/create-admin') {
         sendJson(res, 200, createQuotaAdminPayload());
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/quota-policy/revoke-admin') {
-        const body = await readJsonBody(req);
-        sendJson(res, 200, revokeQuotaAdminPayload(body));
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/api/quota-policy/trust') {
-        const body = await readJsonBody(req);
-        sendJson(res, 200, trustQuotaAdminPayload(body));
         return;
       }
 
