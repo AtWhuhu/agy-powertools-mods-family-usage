@@ -132,8 +132,8 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
      - `~/.gemini/antigravity-cli/conversations/*.db`（若存在）
      - Orca 会话目录（Windows `%APPDATA%\orca\agy-sessions\<32hex>\conversations\*.db`、macOS `~/Library/Application Support/orca/...`、Linux `~/.config/orca/...` 及旧版 `antigravity-chat/antigravity-acp`，支持 `ORCA_ANTIGRAVITY_DATA_DIR`）
 2. **仅写入的私有路径**（位于 `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/`）：
-   - `config.json`（成员配置、同步模式、口令与同步状态；POSIX 下权限 `0600`）
-   - `lan-mesh.sqlite`（局域网 P2P Gossip 接力缓存的脱敏小时桶）
+   - `config.json`（成员配置、同步模式、口令、管理员本地私钥/信任公钥与同步状态；POSIX 下权限 `0600`；`adminPrivateKey` 绝不同步）
+   - `lan-mesh.sqlite`（局域网 P2P Gossip 接力缓存的脱敏小时桶与可选的已验签限额策略 `quotaPolicy`）
    - `native-usage-cache.json`（仅保存已脱敏的原生会话统计数值与文件时间戳缓存）
    - `update-state.json`（仅记录用户手动触发「一键热更新」时的状态与结果；更新执行期间会临时在系统临时目录暂存校验通过的白名单更新包与独立应用脚本，应用完成后立即清理）
 3. **注册组件与界面挂载**：
@@ -150,6 +150,7 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
      - 成员资料：`memberId`、`memberName`（默认匿名代号 `匿名-xxxx`）、`memberColor`、`pluginVersion`、`updatedAtMs`；以及**默认关闭**的可选字段 `accountLabel`（仅在用户手动勾选「向家庭组展示筛选账号」时共享脱敏短标签，如 `ab***@example.com` 或 `全部账号`）
      - 小时与 10 分钟聚合用量桶：`bucketStartMs`、`source`、`model`、`requests`、`success`、`errors`、`retryErrors`、`inputTokens`、`cacheReadTokens`、`outputTokens`、`cost`
      - 匿名化额度池水位：`poolKey`、`window`、`remainingFraction`、`resetTimeMs`、`cycleStartMs`、`sampledAtMs`（彻底剥离邮箱、昵称、头像与订阅等级）
+     - 可选限额提醒策略（`quotaPolicy`，默认不存在；仅当组内管理员手动生成 Ed25519 密钥并签发后共享）：`version`、`updatedAtMs`、`adminPublicKey`、`signature`、`rules`（全局默认周上限 %、预警比例、各成员单独周上限 %；仅做看板内温和提示，绝不拦截请求，管理员私钥 `adminPrivateKey` 仅存本机绝不上传）
    - **中心服务（`hub` / `both`）**：仅访问用户手动填写的 `Hub URL`（`/api/health`、`/api/sync`、`/api/summary`）。
    - **手动一键热更新（仅用户点击触发，绝不静默更新）**：
      - **默认来源**：固定从官方 GitHub Release（`https://api.github.com/repos/AtWhuhu/agy-powertools-mods-family-usage/releases/latest` -> `https://github.com/AtWhuhu/agy-powertools-mods-family-usage/releases/download/v<ver>/`）下载 `family-usage-bundle-v<ver>.json` 与 `SHA256SUMS.txt`（不读取流动的 `main` 分支），强制校验 `SHA256SUMS.txt`、GitHub API `digest`（如有）、逐文件 SHA-256 与总清单摘要；拒绝草稿、预发布与降级版本。
@@ -194,7 +195,7 @@ bash scripts/uninstall.sh --purge-data
 - **Network & Shared Data Disclosure**:
   - **Fresh installs ship with an empty `familyToken` and bind NO LAN ports** until the user sets a custom token (recommended >= 6 chars; one-click random token generator built in) and, when local Powertools accounts are present, explicitly selects which account belongs to the family group. Legacy upgrades stay connected (with a gentle banner when multiple local accounts are detected); one device maps to one family group account, and multiple devices on the same account only report their own local requests.
   - Once configured in `lan` / `both` mode, listens on **`0.0.0.0:41234`** (UDP multicast `239.255.77.77` `TTL=1` + broadcast HMAC-SHA256 beacons) and **`0.0.0.0:18787`** (TCP fallback random port, Bearer-auth `/lan/snapshot` and `/lan/gossip`).
-  - **Shared fields between members**: anonymous member profile (`memberId`, `memberName`, `memberColor`, `pluginVersion`, `updatedAtMs`, plus opt-in `accountLabel` which is **OFF by default** and only shares a strictly validated masked label such as `ab***@example.com` when explicitly enabled by the user), hourly/10-minute aggregated usage buckets (`bucketStartMs`, `source`, `model`, request/success/error/retry counts, input/cacheRead/output tokens, estimated cost), and anonymized quota pool snapshots (`poolKey`, `window`, `remainingFraction`, `resetTimeMs`, `cycleStartMs`, `sampledAtMs`). Never shares paths, conversation IDs, error text, raw emails, or credentials.
+- **Shared fields between members**: anonymous member profile (`memberId`, `memberName`, `memberColor`, `pluginVersion`, `updatedAtMs`, plus opt-in `accountLabel` which is **OFF by default** and only shares a strictly validated masked label such as `ab***@example.com` when explicitly enabled by the user), hourly/10-minute aggregated usage buckets (`bucketStartMs`, `source`, `model`, request/success/error/retry counts, input/cacheRead/output tokens, estimated cost), anonymized quota pool snapshots (`poolKey`, `window`, `remainingFraction`, `resetTimeMs`, `cycleStartMs`, `sampledAtMs`), and optional Ed25519-signed `quotaPolicy` (absent until an admin generates a keypair and publishes soft visual-warning weekly share limits; `adminPrivateKey` stays strictly local and never leaves the device, and warnings never block or intercept requests). Never shares paths, conversation IDs, error text, raw emails, or credentials.
   - Optional Hub mode contacts only the user-configured `Hub URL`.
   - **Explicit user-click updates (never silent)**: Defaults strictly to fixed GitHub Releases (`api.github.com/.../releases/latest` -> `family-usage-bundle-v<ver>.json` + `SHA256SUMS.txt` + API `digest` verification, never reading floating `main`). Optional LAN `/lan/bundle` direct transfer is **OFF by default** (`403`), requires explicit opt-in with an inline risk warning and a matching non-default custom token (>= 6 chars), and should only be enabled on trusted private networks.
 - **Uninstall**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -PurgeData` (Windows) or `bash scripts/uninstall.sh --purge-data` (macOS/Linux).

@@ -15,7 +15,7 @@ import {
   resolveDateRange,
   summarizeBuckets
 } from '../../lib/aggregator.mjs';
-import { listLocalAccounts, maskAccountEmail } from '../../lib/account-filter.mjs';
+import { getCurrentAccountEmail, listLocalAccounts, maskAccountEmail } from '../../lib/account-filter.mjs';
 import { createConfigStore, isWeakDefaultToken } from '../../lib/config-store.mjs';
 import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
 import {
@@ -30,6 +30,11 @@ import { createLanP2PNode } from '../../lib/lan-p2p.mjs';
 import { createLanMeshStore } from '../../lib/lan-store.mjs';
 import { getPluginDataDir, getPowertoolsDataDir } from '../../lib/paths.mjs';
 import { readLocalQuotaSnapshots, resolveResetCycleWindows } from '../../lib/quota-estimator.mjs';
+import {
+  deriveAdminPublicKey,
+  generateAdminKeyPair,
+  signQuotaPolicy
+} from '../../lib/quota-policy.mjs';
 import { fetchFamilySummary, normalizeHubUrl, pushMemberBuckets, testHubConnection } from '../../lib/sync-client.mjs';
 import { readPowertoolsLanguage, readPowertoolsUsage } from '../../lib/usage-reader.mjs';
 import { renderSidecarHtml } from './ui.mjs';
@@ -247,6 +252,13 @@ export async function startSidecarServer({
       meshStore,
       refreshLocalBuckets: () => refreshLocalIntoMesh({ force: false }),
       getBundle: getLocalBundle,
+      onTrustedAdminKey: pubKey => {
+        try {
+          if (!configStore.get().trustedAdminPublicKey) {
+            configStore.update({ trustedAdminPublicKey: pubKey });
+          }
+        } catch { /* ignore */ }
+      },
       pluginVersion: PLUGIN_VERSION,
       discoveryPort: cfg.lanDiscoveryPort,
       peerPort: cfg.lanPeerPort,
@@ -409,14 +421,78 @@ export async function startSidecarServer({
     return { ...base, cdpAttachedCount: cdpMount ? cdpMount.attachedCount() : 0 };
   };
 
-  const getConfigPayload = () => ({
-    ok: true,
-    version: PLUGIN_VERSION,
-    config: configStore.getPublicConfig(),
-    localAccounts: listLocalAccounts({ powertoolsDataDir: ptDir, home }),
-    lan: getLanStatus(),
-    updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, meshStore.exportSnapshot().members)
-  });
+  const getConfigPayload = () => {
+    const snap = meshStore.exportSnapshot();
+    return {
+      ok: true,
+      version: PLUGIN_VERSION,
+      config: configStore.getPublicConfig(),
+      localAccounts: listLocalAccounts({ powertoolsDataDir: ptDir, home }),
+      quotaPolicy: meshStore.getQuotaPolicy(),
+      knownMembers: (snap.members || []).map(m => ({
+        memberId: m.memberId,
+        memberName: m.memberName,
+        memberColor: m.memberColor
+      })),
+      lan: getLanStatus(),
+      updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, snap.members)
+    };
+  };
+
+  const createQuotaAdminPayload = () => {
+    const existingCfg = configStore.get();
+    if (existingCfg.trustedAdminPublicKey) {
+      throw Object.assign(new Error('本组已固定管理员，不可重复生成或覆盖'), { statusCode: 409 });
+    }
+    const kp = generateAdminKeyPair();
+    configStore.update({
+      adminPrivateKey: kp.privateKey,
+      trustedAdminPublicKey: kp.publicKey
+    });
+    return {
+      ok: true,
+      config: configStore.getPublicConfig(),
+      adminPublicKey: kp.publicKey,
+      fingerprint: kp.fingerprint,
+      quotaPolicy: meshStore.getQuotaPolicy()
+    };
+  };
+
+  const saveQuotaPolicyPayload = async body => {
+    const cfg = configStore.get();
+    if (!cfg.adminPrivateKey || !deriveAdminPublicKey(cfg.adminPrivateKey)) {
+      throw Object.assign(new Error('仅持有管理员私钥的设备可修改限额策略'), { statusCode: 403 });
+    }
+    const existing = meshStore.getQuotaPolicy();
+    const nextVersion = existing ? existing.version + 1 : 1;
+    const signed = signQuotaPolicy({
+      privateKey: cfg.adminPrivateKey,
+      version: nextVersion,
+      updatedAtMs: Date.now(),
+      rules: body?.rules || body || {}
+    });
+    const res = meshStore.setQuotaPolicy(signed, {
+      trustedAdminPublicKey: signed.adminPublicKey,
+      allowSameVersion: false
+    });
+    if (!res.accepted) {
+      throw Object.assign(new Error(`保存限额策略失败 (${res.reason})`), { statusCode: 400 });
+    }
+    if (lanNode) {
+      try { void lanNode.discoverAndSyncNow(); } catch { /* ignore */ }
+    }
+    return {
+      ok: true,
+      quotaPolicy: res.policy,
+      config: configStore.getPublicConfig()
+    };
+  };
+
+  const dismissQuotaWarnPayload = body => {
+    const key = typeof body?.key === 'string' ? body.key.trim().slice(0, 128) : '';
+    configStore.update({ dismissedQuotaWarnKey: key });
+    return { ok: true, config: configStore.getPublicConfig() };
+  };
 
   const saveConfigPayload = async body => {
     const prevCfg = configStore.get();
@@ -547,6 +623,13 @@ export async function startSidecarServer({
         summary,
         sharedQuota,
         localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
+        usingOtherAccount: Boolean(
+          cfg.trackedAccount && (() => {
+            const cur = getCurrentAccountEmail(ptDir);
+            return cur && cur !== cfg.trackedAccount;
+          })()
+        ),
+        quotaPolicy: meshStore.getQuotaPolicy(),
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
@@ -599,6 +682,13 @@ export async function startSidecarServer({
         summary,
         sharedQuota,
         localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
+        usingOtherAccount: Boolean(
+          cfg.trackedAccount && (() => {
+            const cur = getCurrentAccountEmail(ptDir);
+            return cur && cur !== cfg.trackedAccount;
+          })()
+        ),
+        quotaPolicy: meshStore.getQuotaPolicy(),
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
@@ -766,6 +856,9 @@ export async function startSidecarServer({
       case 'lan-status': return { ok: true, lan: getLanStatus() };
       case 'lan-discover': return lanDiscoverPayload();
       case 'lan-delete-member': return deleteLanMemberPayload(params.memberId);
+      case 'quota-policy-create-admin': return createQuotaAdminPayload();
+      case 'quota-policy-save': return saveQuotaPolicyPayload(params);
+      case 'quota-policy-dismiss-warn': return dismissQuotaWarnPayload(params);
       case 'apply-update': return applyUpdatePayload();
       case 'update-status': return { ok: true, state: readUpdateState(dataDir) };
       default:
@@ -851,6 +944,23 @@ export async function startSidecarServer({
       if (req.method === 'POST' && url.pathname === '/api/sync') {
         const result = await performSync();
         sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/quota-policy/create-admin') {
+        sendJson(res, 200, createQuotaAdminPayload());
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/quota-policy/save') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, await saveQuotaPolicyPayload(body));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/quota-policy/dismiss-warn') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, dismissQuotaWarnPayload(body));
         return;
       }
 

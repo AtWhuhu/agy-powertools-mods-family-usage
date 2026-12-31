@@ -325,3 +325,45 @@ test('resolveResetCycleWindows, resolveDateRange(cycle/cycle-5h), and summarizeF
   assert.equal(fam.totals.success + fam.totals.errors + fam.totals.recorded, fam.totals.requests);
   assert.equal(fam.totals.costUsd, 9);
 });
+
+test('estimateSharedQuotaPools returns full untruncated contributors per pool with shareOfTotalPercent closing to 100%', () => {
+  const now = Date.UTC(2026, 6, 10, 12, 0, 0);
+  const hourStart = now - 2 * HOUR_MS;
+  const members = [
+    { memberId: 'm1', memberName: 'A', memberColor: '#ec4899' },
+    { memberId: 'm2', memberName: 'B', memberColor: '#3b82f6' },
+    { memberId: 'm3', memberName: 'C', memberColor: '#10b981' },
+    { memberId: 'm4', memberName: 'D', memberColor: '#f59e0b' }
+  ];
+  const quotaSnapshots = [
+    { bucketId: 'gemini-weekly', poolKey: 'gemini', displayName: 'Gemini', window: 'weekly', remainingFraction: 0.4, resetTimeMs: now + 3 * 86400_000, observedAtMs: now },
+    { bucketId: '3p-weekly', poolKey: 'claude', displayName: 'Claude / GPT', window: 'weekly', remainingFraction: 0.8, resetTimeMs: now + 3 * 86400_000, observedAtMs: now }
+  ];
+  const hourlyBuckets = [
+    { memberId: 'm1', hourMs: hourStart, modelId: 'gemini-neon', requests: 4, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 0, costUsd: 40 },
+    { memberId: 'm2', hourMs: hourStart, modelId: 'gemini-neon', requests: 3, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 0, costUsd: 30 },
+    { memberId: 'm3', hourMs: hourStart, modelId: 'gemini-neon', requests: 2, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 0, costUsd: 20 },
+    { memberId: 'm4', hourMs: hourStart, modelId: 'gemini-neon', requests: 1, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 0, costUsd: 10 },
+    { memberId: 'm2', hourMs: hourStart, modelId: 'claude-sonnet-5-5', requests: 2, inputTokens: 500, cacheReadTokens: 0, outputTokens: 0, costUsd: 5 }
+  ];
+
+  const res = estimateSharedQuotaPools({ quotaSnapshots, hourlyBuckets, members, now });
+  const gWeek = res.pools.find(p => p.bucketId === 'gemini-weekly');
+  const cWeek = res.pools.find(p => p.bucketId === '3p-weekly');
+
+  assert.equal(gWeek.topContributors.length, 3);
+  assert.equal(gWeek.contributors.length, 4);
+  assert.equal(gWeek.contributors[0].memberId, 'm1');
+  assert.equal(gWeek.contributors[0].shareOfUsedPercent, 40);
+  assert.equal(gWeek.contributors[0].shareOfTotalPercent, 24);
+  assert.equal(gWeek.contributors[3].memberId, 'm4');
+  assert.equal(gWeek.contributors[3].shareOfTotalPercent, 6);
+  const gSum = gWeek.contributors.reduce((s, c) => s + c.shareOfTotalPercent, 0) + gWeek.remainingPercent;
+  assert.equal(Math.round(gSum * 10) / 10, 100);
+
+  // Claude 池独立计算，不混入 Gemini 消耗
+  assert.equal(cWeek.contributors.length, 1);
+  assert.equal(cWeek.contributors[0].memberId, 'm2');
+  assert.equal(cWeek.contributors[0].shareOfUsedPercent, 100);
+  assert.equal(cWeek.contributors[0].shareOfTotalPercent, 20);
+});
