@@ -351,6 +351,29 @@ test('lan-store and validateGossipPayload preserve masked accountLabel and stay 
     const byId = new Map(summary.members.map(m => [m.memberId, m]));
     assert.equal(byId.get('member-new01').accountLabel, 'su***@gmail.com');
     assert.equal(byId.get('member-old01').accountLabel, '');
+
+    // 模拟旧版 v1.4.0 节点回传相同/更新时间戳但缺失 accountLabel 的记录，不应抹空本地已有标签
+    store.mergeGossip({
+      members: [
+        { memberId: 'member-new01', memberName: 'new', memberColor: '#ec4899', pluginVersion: '1.4.0', accountLabel: '', updatedAtMs: now + 5000, lastSyncedAtMs: now + 5000 }
+      ],
+      buckets: []
+    });
+    assert.equal(
+      store.getFamilySummary({ now }).members.find(m => m.memberId === 'member-new01').accountLabel,
+      'su***@gmail.com'
+    );
+
+    // 本机主动关闭共享时 upsertLocalMember 传空串仍能正常清空
+    store.upsertLocalMember(
+      { memberId: 'member-new01', memberName: 'new', memberColor: '#ec4899', pluginVersion: '1.5.3', accountLabel: '' },
+      [],
+      now + 6000
+    );
+    assert.equal(
+      store.getFamilySummary({ now }).members.find(m => m.memberId === 'member-new01').accountLabel,
+      ''
+    );
   } finally {
     store.close();
     rmSync(dataDir, { recursive: true, force: true });
