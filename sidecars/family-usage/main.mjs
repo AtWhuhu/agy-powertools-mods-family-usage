@@ -15,7 +15,7 @@ import {
   resolveDateRange,
   summarizeBuckets
 } from '../../lib/aggregator.mjs';
-import { listLocalAccounts, maskAccountEmail } from '../../lib/account-filter.mjs';
+import { getCurrentAccountEmail, listLocalAccounts, maskAccountEmail } from '../../lib/account-filter.mjs';
 import { createConfigStore, isWeakDefaultToken } from '../../lib/config-store.mjs';
 import { startCdpInlineMount } from '../../lib/cdp-mount.mjs';
 import {
@@ -618,6 +618,12 @@ export async function startSidecarServer({
         summary,
         sharedQuota,
         localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
+        usingOtherAccount: Boolean(
+          cfg.trackedAccount && (() => {
+            const cur = getCurrentAccountEmail(ptDir);
+            return cur && cur !== cfg.trackedAccount;
+          })()
+        ),
         quotaPolicy: meshStore.getQuotaPolicy(),
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
@@ -671,6 +677,12 @@ export async function startSidecarServer({
         summary,
         sharedQuota,
         localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
+        usingOtherAccount: Boolean(
+          cfg.trackedAccount && (() => {
+            const cur = getCurrentAccountEmail(ptDir);
+            return cur && cur !== cfg.trackedAccount;
+          })()
+        ),
         quotaPolicy: meshStore.getQuotaPolicy(),
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),

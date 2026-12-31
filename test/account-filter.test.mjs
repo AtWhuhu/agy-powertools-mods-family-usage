@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { startSidecarServer } from '../sidecars/family-usage/main.mjs';
 import {
+  getCurrentAccountEmail,
   listLocalAccounts,
   maskAccountEmail,
   normalizeAccountEmail,
@@ -59,6 +60,7 @@ test('readAccountTimeline sorts, folds consecutive duplicates, and resolves time
     assert.equal(resolveAccountAt(timeline, 4999), 'solo@example.com');
     assert.equal(resolveAccountAt(timeline, 5000), 'family@example.com');
     assert.equal(resolveAccountAt(timeline, 999999), 'family@example.com');
+    assert.equal(getCurrentAccountEmail(ptDir), 'family@example.com');
   } finally {
     rmSync(ptDir, { recursive: true, force: true });
   }
