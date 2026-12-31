@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
   HOUR_MS,
@@ -11,7 +15,7 @@ import {
   validateSyncPayload
 } from '../lib/aggregator.mjs';
 import { BASELINE_RATES, canonicalModelId, estimateRequestCost, modelDisplayName } from '../lib/pricing.mjs';
-import { sanitizeUsageRecord } from '../lib/usage-reader.mjs';
+import { readPowertoolsIncludeCli, readPowertoolsUsage, sanitizeUsageRecord } from '../lib/usage-reader.mjs';
 
 test('canonicalModelId and modelDisplayName match Powertools conventions', () => {
   assert.equal(canonicalModelId('Gemini Neon (High)'), 'gemini-neon');
@@ -206,4 +210,109 @@ test('compareSemver and detectNewerPeerVersion find highest peer version cleanly
   assert.equal(found.latestVersion, '1.1.0');
   assert.deepEqual(found.fromMembers, ['Bob', 'Carol']);
   assert.match(found.upgradePrompt, /v1\.1\.0/);
+});
+
+function writeMockPowertoolsCaches(ptDir, { archiveRows = [], cachedRows = [] } = {}) {
+  mkdirSync(ptDir, { recursive: true });
+  if (archiveRows.length > 0) {
+    const db = new DatabaseSync(join(ptDir, 'usage-history-cache.sqlite'));
+    db.exec('CREATE TABLE archive_events (conversation_id TEXT, id TEXT, timestamp_ms INTEGER, payload TEXT);');
+    const stmt = db.prepare('INSERT INTO archive_events (conversation_id, id, timestamp_ms, payload) VALUES (?, ?, ?, ?)');
+    for (const r of archiveRows) {
+      stmt.run(r.conversation_id, r.id, r.timestamp_ms, JSON.stringify(r.payload));
+    }
+    db.close();
+  }
+  if (cachedRows.length > 0) {
+    const db = new DatabaseSync(join(ptDir, 'db-events-cache.sqlite'));
+    db.exec('CREATE TABLE cached_events (payload TEXT);');
+    const stmt = db.prepare('INSERT INTO cached_events (payload) VALUES (?)');
+    for (const r of cachedRows) {
+      stmt.run(JSON.stringify(r));
+    }
+    db.close();
+  }
+}
+
+test('readPowertoolsUsage merges CLI caches following includeCliUsage, timeline, isolation, and fallback keys', () => {
+  const home = mkdtempSync(join(tmpdir(), 'fu-cli-merge-'));
+  try {
+    const ptDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+    const cliPtDir = join(home, '.gemini', 'antigravity-cli', 'plugin_data', 'agy-powertools');
+    const t1 = Date.UTC(2026, 11, 30, 1, 0, 0);
+    const t2 = Date.UTC(2026, 11, 30, 2, 0, 0);
+    const t3 = Date.UTC(2026, 11, 30, 3, 0, 0);
+
+    // 桌面端与 CLI 的 cached_events 均故意不带 id，验证兜底 key 不冲突
+    writeMockPowertoolsCaches(ptDir, {
+      archiveRows: [
+        {
+          conversation_id: 'app-conv-1',
+          id: 'a1',
+          timestamp_ms: t1,
+          payload: { conversationId: 'app-conv-1', id: 'a1', source: 'app', model: 'Gemini Neon', timestampMs: t1, inputTokens: 100, status: 'success' }
+        }
+      ],
+      cachedRows: [
+        { model: 'Gemini Neon', timestampMs: t2, inputTokens: 200, status: 'success' }
+      ]
+    });
+    writeMockPowertoolsCaches(cliPtDir, {
+      archiveRows: [
+        {
+          conversation_id: 'cli-conv-1',
+          id: 'c1',
+          timestamp_ms: t1 + 1000,
+          payload: { conversationId: 'cli-conv-1', id: 'c1', model: 'Gemini Neon', timestampMs: t1 + 1000, inputTokens: 300, status: 'success' }
+        }
+      ],
+      cachedRows: [
+        { source: 'cli', model: 'Gemini Neon', timestampMs: t3, inputTokens: 400, status: 'success' }
+      ]
+    });
+
+    // (a) 无 settings.json 时默认开启 CLI 合并，不传 source 的 CLI 记录补为 'cli'，无 id 兜底 key 不互相覆盖
+    assert.equal(readPowertoolsIncludeCli(ptDir), true);
+    const mergedRes = readPowertoolsUsage({ home, env: {}, rates: BASELINE_RATES, allowNativeFallback: false });
+    assert.equal(mergedRes.available, true);
+    assert.equal(mergedRes.cliIncluded, true);
+    assert.equal(mergedRes.records.length, 4);
+    assert.equal(mergedRes.cliRecordCount, 2);
+    assert.equal(mergedRes.records.filter(r => r.source === 'app').length, 2);
+
+    // (b) includeCliUsage: false 时排除 CLI
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({ includeCliUsage: false }));
+    assert.equal(readPowertoolsIncludeCli(ptDir), false);
+    const appOnlyRes = readPowertoolsUsage({ home, env: {}, rates: BASELINE_RATES, allowNativeFallback: false });
+    assert.equal(appOnlyRes.cliIncluded, false);
+    assert.equal(appOnlyRes.records.length, 2);
+    assert.equal(appOnlyRes.cliRecordCount, 0);
+
+    // (c) 开启后按 account-timeline.json 过滤 trackedAccount，CLI 记录同样按时间线归属
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({ includeCliUsage: true }));
+    writeFileSync(join(ptDir, 'account-timeline.json'), JSON.stringify([
+      { email: 'alice@example.com', sinceMs: t1 },
+      { email: 'bob@example.com', sinceMs: t2 }
+    ]));
+    const aliceRes = readPowertoolsUsage({ home, env: {}, trackedAccount: 'alice@example.com', rates: BASELINE_RATES, allowNativeFallback: false });
+    assert.equal(aliceRes.records.length, 2);
+    assert.equal(aliceRes.cliRecordCount, 1);
+
+    // (d) powertoolsDataDir 不在 antigravity 目录下时，不读取外部 CLI 目录
+    const isolatedPtDir = join(home, 'custom-isolated-pt');
+    writeMockPowertoolsCaches(isolatedPtDir, {
+      cachedRows: [{ source: 'app', model: 'Gemini Neon', timestampMs: t2, inputTokens: 100, status: 'success' }]
+    });
+    const isolatedRes = readPowertoolsUsage({
+      powertoolsDataDir: isolatedPtDir,
+      home,
+      env: {},
+      rates: BASELINE_RATES,
+      allowNativeFallback: false
+    });
+    assert.equal(isolatedRes.records.length, 1);
+    assert.equal(isolatedRes.cliRecordCount, 0);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
