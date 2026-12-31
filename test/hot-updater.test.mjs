@@ -15,6 +15,7 @@ import {
   fetchBundleFromLanPeer,
   isAllowedBundlePath,
   parseSha256Sums,
+  resolveApplierSource,
   sha256Hex,
   validatePluginBundle
 } from '../lib/hot-updater.mjs';
@@ -37,6 +38,7 @@ test('buildLocalPluginBundle and validatePluginBundle enforce whitelist, SHA-256
   const bundle = buildLocalPluginBundle({ pluginDir: REPO_ROOT, version: '9.9.9' });
   const paths = bundle.files.map(f => f.path);
   assert.equal(paths.includes('plugin.json'), true);
+  assert.equal(paths.includes('scripts/apply-update.mjs'), true);
   assert.equal(paths.includes('sidecars/family-usage/sidecar.json'), true);
   assert.equal(paths.includes('sidecars/family-usage/main.mjs'), true);
   assert.equal(paths.some(p => p.startsWith('test/') || p.startsWith('server/') || p.startsWith('worker/')), false);
@@ -66,6 +68,17 @@ test('buildLocalPluginBundle and validatePluginBundle enforce whitelist, SHA-256
   tampered.files[0].contentBase64 = Buffer.from('tampered', 'utf8').toString('base64');
   assert.equal(validatePluginBundle(tampered, { currentVersion: '1.0.0' }).ok, false);
 
+  // 拒绝缺少关键文件 scripts/apply-update.mjs 的残缺更新包
+  const noApplierFiles = upgradedFiles.filter(f => f.path !== 'scripts/apply-update.mjs');
+  const withoutApplier = {
+    ...validUp,
+    files: noApplierFiles,
+    bundleSha256: computeManifestSha256(noApplierFiles)
+  };
+  const noApplierRes = validatePluginBundle(withoutApplier, { currentVersion: '1.0.0' });
+  assert.equal(noApplierRes.ok, false);
+  assert.match(noApplierRes.error, /scripts\/apply-update\.mjs/);
+
   // 拒绝非白名单路径
   const evilBuf = Buffer.from('evil', 'utf8');
   const evilFiles = [...upgradedFiles, { path: '../evil.mjs', sha256: sha256Hex(evilBuf), size: evilBuf.byteLength, contentBase64: evilBuf.toString('base64') }];
@@ -75,6 +88,26 @@ test('buildLocalPluginBundle and validatePluginBundle enforce whitelist, SHA-256
     bundleSha256: computeManifestSha256(evilFiles)
   };
   assert.equal(validatePluginBundle(withEvil, { currentVersion: '1.0.0' }).ok, false);
+});
+
+test('resolveApplierSource falls back to bundled scripts/apply-update.mjs when local copy is missing', () => {
+  const existing = resolveApplierSource({ localApplierPath: APPLIER_SCRIPT, files: [] });
+  assert.equal(existing.kind, 'local');
+  assert.equal(existing.path, APPLIER_SCRIPT);
+
+  const missingPath = join(tmpdir(), `fu-nonexistent-applier-${Date.now()}.mjs`);
+  const buf = Buffer.from('// bundled applier\n', 'utf8');
+  const fromBundle = resolveApplierSource({
+    localApplierPath: missingPath,
+    files: [{ path: 'scripts/apply-update.mjs', buffer: buf }]
+  });
+  assert.equal(fromBundle.kind, 'bundle');
+  assert.deepEqual(fromBundle.buffer, buf);
+
+  assert.throws(
+    () => resolveApplierSource({ localApplierPath: missingPath, files: [] }),
+    /复制指令/
+  );
 });
 
 test('LAN /lan/bundle is disabled (403) by default and on weak token, and requires opt-in + strong Bearer auth', async () => {

@@ -43,7 +43,12 @@ foreach ($d in $RuntimeDirs) {
 
 $TargetScripts = Join-Path $TargetDir "scripts"
 New-Item -ItemType Directory -Force -Path $TargetScripts | Out-Null
-Copy-Item -Path (Join-Path $RepoRoot "scripts\cli.mjs") -Destination (Join-Path $TargetScripts "cli.mjs") -Force
+foreach ($s in @("cli.mjs", "apply-update.mjs")) {
+  $src = Join-Path $RepoRoot "scripts\$s"
+  if (Test-Path $src) {
+    Copy-Item -Path $src -Destination (Join-Path $TargetScripts $s) -Force
+  }
+}
 
 $ManifestPath = Join-Path $TargetDir "plugin.json"
 $Manifest = Get-Content -Path $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json

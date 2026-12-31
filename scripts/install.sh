@@ -33,7 +33,11 @@ for d in assets lib sidecars skills; do
 done
 
 mkdir -p "${TARGET_DIR}/scripts"
-cp "${REPO_ROOT}/scripts/cli.mjs" "${TARGET_DIR}/scripts/cli.mjs"
+for f in cli.mjs apply-update.mjs; do
+  if [[ -f "${REPO_ROOT}/scripts/${f}" ]]; then
+    cp "${REPO_ROOT}/scripts/${f}" "${TARGET_DIR}/scripts/${f}"
+  fi
+done
 
 VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('${TARGET_DIR}/plugin.json','utf8')).version)")"
 echo "[OK] Installed ${PLUGIN_ID} v${VERSION} to: ${TARGET_DIR}"
