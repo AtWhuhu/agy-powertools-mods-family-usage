@@ -374,6 +374,38 @@ test('lan-store and validateGossipPayload preserve masked accountLabel and stay 
       store.getFamilySummary({ now }).members.find(m => m.memberId === 'member-new01').accountLabel,
       ''
     );
+
+    // 远端新版（v1.5+）主动关闭 shareAccountLabel 会递增 dataEpoch，此时 mergeGossip 应同步清空旧标签
+    const cfgDir = makeTempDir('fu-share-cfg-');
+    try {
+      const cfgStore = createConfigStore({ dataDir: cfgDir });
+      cfgStore.update({ shareAccountLabel: true });
+      const epochBefore = cfgStore.get().dataEpoch;
+      cfgStore.update({ shareAccountLabel: false });
+      assert.equal(cfgStore.get().dataEpoch, epochBefore + 1);
+    } finally {
+      rmSync(cfgDir, { recursive: true, force: true });
+    }
+    store.mergeGossip({
+      members: [
+        { memberId: 'member-new01', memberName: 'new', memberColor: '#ec4899', pluginVersion: '1.6.0', accountLabel: 'su***@gmail.com', dataEpoch: 1, updatedAtMs: now + 7000, lastSyncedAtMs: now + 7000 }
+      ],
+      buckets: []
+    });
+    assert.equal(
+      store.getFamilySummary({ now }).members.find(m => m.memberId === 'member-new01').accountLabel,
+      'su***@gmail.com'
+    );
+    store.mergeGossip({
+      members: [
+        { memberId: 'member-new01', memberName: 'new', memberColor: '#ec4899', pluginVersion: '1.6.0', accountLabel: '', dataEpoch: 2, updatedAtMs: now + 8000, lastSyncedAtMs: now + 8000 }
+      ],
+      buckets: []
+    });
+    assert.equal(
+      store.getFamilySummary({ now }).members.find(m => m.memberId === 'member-new01').accountLabel,
+      ''
+    );
   } finally {
     store.close();
     rmSync(dataDir, { recursive: true, force: true });

@@ -57,6 +57,26 @@ async function main() {
     ? (trackedAccount ? maskAccountEmail(trackedAccount) : '全部账号')
     : '';
 
+  if (cmd === 'reset-quota-admin') {
+    if (flags.confirm !== true) {
+      console.error(JSON.stringify({ ok: false, error: '请显式追加 --confirm 参数确认重置本机管理员信任锚点（仅用于管理员丢失私钥时的极端恢复）' }));
+      process.exit(1);
+    }
+    configStore.update({
+      adminPrivateKey: '',
+      trustedAdminPublicKey: '',
+      dismissedQuotaWarnKey: ''
+    });
+    const meshStore = createLanMeshStore({ dataDir });
+    try {
+      meshStore.clearQuotaPolicy();
+    } finally {
+      meshStore.close();
+    }
+    console.log(JSON.stringify({ ok: true, reset: true }, null, 2));
+    return;
+  }
+
   if (cmd === 'local') {
     const now = Date.now();
     const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs: 0, trackedAccount });
@@ -241,7 +261,7 @@ async function main() {
     return;
   }
 
-  console.error(JSON.stringify({ ok: false, error: `未知子命令: ${cmd}（支持 local | sync | family）` }));
+  console.error(JSON.stringify({ ok: false, error: `未知子命令: ${cmd}（支持 local | sync | family | reset-quota-admin）` }));
   process.exit(1);
 }
 

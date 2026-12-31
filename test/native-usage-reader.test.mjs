@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { hostname, tmpdir, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { createConfigStore, generateAnonymousName, generateRandomFamilyToken, isWeakDefaultToken } from '../lib/config-store.mjs';
 import { readNativeAntigravityUsage } from '../lib/native-usage-reader.mjs';
@@ -338,6 +339,97 @@ test('readPowertoolsUsage supplements live Orca agy-sessions DBs without double-
     });
     assert.equal(disabled.externalRecordCount, 0);
     assert.equal(disabled.records.length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('readPowertoolsUsage expands discovered Orca agy-sessions parent dirs, ignores invalid paths, and cascades parent disabledAcpSourceIds', () => {
+  const home = mkdtempSync(join(tmpdir(), 'fu-orca-parent-'));
+  try {
+    const ptDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+    const cacheDir = join(home, 'cache');
+    const customParent = join(home, 'custom-orca', 'agy-sessions');
+    const childSessionDir = join(customParent, 'abcdef0123456789abcdef0123456789');
+    const childConvDir = join(childSessionDir, 'conversations');
+    mkdirSync(ptDir, { recursive: true });
+    mkdirSync(cacheDir, { recursive: true });
+
+    const now = Date.now();
+    seedNativeConversationDb(childConvDir, 'orca-parent-conv', now);
+
+    const canonOf = p => {
+      const rp = typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p);
+      return process.platform === 'win32' ? rp.toLowerCase() : rp;
+    };
+    const shaOf = p => createHash('sha256').update(canonOf(p)).digest('hex');
+    const parentId = `acp-${shaOf(customParent).slice(0, 12)}`;
+    const childHash16 = shaOf(childSessionDir).slice(0, 16);
+
+    // 写入 child 对应的 external/<childHash16> 缓存，以及主目录 app 缓存
+    const extDir = join(ptDir, 'external', childHash16);
+    mkdirSync(extDir, { recursive: true });
+    writeFileSync(join(ptDir, 'usage-history-cache.json'), JSON.stringify([
+      {
+        conversationId: 'app-c1',
+        id: 'app-1',
+        source: 'app',
+        model: 'Gemini Neon (High)',
+        timestampMs: now - 30 * 60 * 1000,
+        inputTokens: 100,
+        outputTokens: 20,
+        status: 'success'
+      }
+    ]));
+    writeFileSync(join(extDir, 'usage-history-cache.json'), JSON.stringify([
+      {
+        conversationId: 'orca-ext-c1',
+        id: 'orca-ext-1',
+        source: 'orca',
+        model: 'Gemini Neon (High)',
+        timestampMs: now - 25 * 60 * 1000,
+        inputTokens: 200,
+        outputTokens: 30,
+        status: 'success'
+      }
+    ]));
+
+    // discovered-acp-dirs.json 指向父目录 agy-sessions，并夹带相对路径与控制字符非法条目
+    writeFileSync(join(ptDir, 'discovered-acp-dirs.json'), JSON.stringify({
+      entries: [
+        { source: 'orca', dataDir: resolve(customParent) },
+        { source: 'orca', dataDir: 'relative/path/orca' },
+        { source: 'orca', dataDir: `${resolve(customParent)}\u0000bad` }
+      ]
+    }));
+
+    // 启用外部 ACP 时：应展开 agy-sessions 父目录并同时读到 external 缓存(1条)与原生会话库(3条)
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({
+      includeExternalAcp: true,
+      disabledAcpSourceIds: []
+    }));
+    const enabledRes = readPowertoolsUsage({
+      home,
+      env: {},
+      nativeCacheDir: cacheDir,
+      sinceMs: 0
+    });
+    assert.equal(enabledRes.externalRecordCount, 4);
+    assert.equal(enabledRes.records.length, 5);
+
+    // 禁用父目录 agy-sessions 的 acp-<12hex> ID 时：应级联跳过子会话 external 缓存与原生会话库
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({
+      includeExternalAcp: true,
+      disabledAcpSourceIds: [parentId]
+    }));
+    const disabledRes = readPowertoolsUsage({
+      home,
+      env: {},
+      nativeCacheDir: cacheDir,
+      sinceMs: 0
+    });
+    assert.equal(disabledRes.externalRecordCount, 0);
+    assert.equal(disabledRes.records.length, 1);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

@@ -169,6 +169,64 @@ test('lan-store rejects untrusted admin policy and E2E LAN P2P propagates signed
     );
     assert.equal(fakeMerge.acceptedPolicy, null);
     assert.equal(sB.meshStore.getQuotaPolicy().version, 1);
+
+    // 伪造私钥签发撤销墓碑同样必须被拒收
+    const fakeRevoke = signQuotaPolicy({
+      privateKey: impostor.privateKey,
+      version: 100,
+      revoked: true
+    });
+    const fakeRevokeMerge = sB.meshStore.mergeGossip(
+      { members: [], buckets: [], fineBuckets: [], quotaSnapshots: [], quotaPolicy: fakeRevoke },
+      { trustedAdminPublicKey: cfgB.config.trustedAdminPublicKey }
+    );
+    assert.equal(fakeRevokeMerge.acceptedPolicy, null);
+
+    // 普通成员 B 调用重置管理员必须被 403 拒绝
+    await assert.rejects(
+      () => sB.dispatchRpc('quota-policy-reset-admin', {}),
+      /仅当前管理员可重置/
+    );
+
+    // quota-toast-check：有策略时返回 hasPolicy: true
+    const checkWithPolicy = await sB.dispatchRpc('quota-toast-check', {});
+    assert.equal(checkWithPolicy.hasPolicy, true);
+    assert.equal(checkWithPolicy.quotaPolicy.version, 1);
+
+    // 只有真管理员 A 可以重置管理员，签发撤销墓碑后同步至节点 B 并自动解除全组绑定
+    const resetRes = await sA.dispatchRpc('quota-policy-reset-admin', {});
+    assert.equal(resetRes.reset, true);
+    assert.equal(resetRes.config.isQuotaAdmin, false);
+    assert.equal(resetRes.config.trustedAdminPublicKey, '');
+
+    await sB.dispatchRpc('sync', {});
+    const cfgBAfterReset = await sB.dispatchRpc('config', {});
+    assert.equal(cfgBAfterReset.config.trustedAdminPublicKey, '');
+    assert.equal(cfgBAfterReset.quotaPolicy, null);
+
+    // 无策略时 quota-toast-check 零副作用返回 hasPolicy: false, sharedQuota: null
+    const checkAfterReset = await sB.dispatchRpc('quota-toast-check', {});
+    assert.equal(checkAfterReset.hasPolicy, false);
+    assert.equal(checkAfterReset.sharedQuota, null);
+
+    // 旧策略无法回灌至已撤销的节点 B
+    const replayMerge = sB.meshStore.mergeGossip(
+      { members: [], buckets: [], fineBuckets: [], quotaSnapshots: [], quotaPolicy: saved.quotaPolicy },
+      { trustedAdminPublicKey: '' }
+    );
+    assert.equal(replayMerge.acceptedPolicy, null);
+
+    // 解绑后节点 B 可成为新管理员并签发新策略，节点 A 同步后自动信任新管理员
+    const newAdmin = await sB.dispatchRpc('quota-policy-create-admin', {});
+    const newPolicy = await sB.dispatchRpc('quota-policy-save', {
+      rules: { defaultWeeklySharePercent: 50, warnAtRatio: 0.85, members: {} }
+    });
+    assert.equal(newPolicy.quotaPolicy.version, 3);
+    // 只有节点 B 配置了 manualPeers 指向节点 A，由 B 同步推送新策略给 A
+    await sB.dispatchRpc('sync', {});
+    const cfgAAfterReelect = await sA.dispatchRpc('config', {});
+    assert.equal(cfgAAfterReelect.config.trustedAdminPublicKey, newAdmin.adminPublicKey);
+    assert.equal(cfgAAfterReelect.quotaPolicy.rules.defaultWeeklySharePercent, 50);
   } finally {
     await sA.close();
     await sB.close();

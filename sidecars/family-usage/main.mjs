@@ -259,6 +259,18 @@ export async function startSidecarServer({
           }
         } catch { /* ignore */ }
       },
+      onAdminKeyRevoked: revokedPubKey => {
+        try {
+          const cur = configStore.get();
+          if (!revokedPubKey || cur.trustedAdminPublicKey === revokedPubKey) {
+            configStore.update({
+              adminPrivateKey: '',
+              trustedAdminPublicKey: '',
+              dismissedQuotaWarnKey: ''
+            });
+          }
+        } catch { /* ignore */ }
+      },
       pluginVersion: PLUGIN_VERSION,
       discoveryPort: cfg.lanDiscoveryPort,
       peerPort: cfg.lanPeerPort,
@@ -421,6 +433,26 @@ export async function startSidecarServer({
     return { ...base, cdpAttachedCount: cdpMount ? cdpMount.attachedCount() : 0 };
   };
 
+  const getActiveQuotaPolicy = () => {
+    const p = meshStore.getQuotaPolicy();
+    return p && p.revoked !== true ? p : null;
+  };
+
+  const getQuotaToastCheckPayload = () => {
+    const quotaPolicy = getActiveQuotaPolicy();
+    const publicCfg = configStore.getPublicConfig();
+    if (!quotaPolicy) {
+      return { ok: true, hasPolicy: false, quotaPolicy: null, sharedQuota: null, config: publicCfg };
+    }
+    return {
+      ok: true,
+      hasPolicy: true,
+      quotaPolicy,
+      sharedQuota: meshStore.getSharedQuotaEstimate({ now: Date.now() }),
+      config: publicCfg
+    };
+  };
+
   const getConfigPayload = () => {
     const snap = meshStore.exportSnapshot();
     return {
@@ -428,7 +460,7 @@ export async function startSidecarServer({
       version: PLUGIN_VERSION,
       config: configStore.getPublicConfig(),
       localAccounts: listLocalAccounts({ powertoolsDataDir: ptDir, home }),
-      quotaPolicy: meshStore.getQuotaPolicy(),
+      quotaPolicy: getActiveQuotaPolicy(),
       knownMembers: (snap.members || []).map(m => ({
         memberId: m.memberId,
         memberName: m.memberName,
@@ -488,6 +520,43 @@ export async function startSidecarServer({
     };
   };
 
+  const resetQuotaAdminPayload = () => {
+    const cfg = configStore.get();
+    if (!cfg.adminPrivateKey || !deriveAdminPublicKey(cfg.adminPrivateKey)) {
+      throw Object.assign(new Error('仅当前管理员可重置限额策略与管理员身份'), { statusCode: 403 });
+    }
+    const existing = meshStore.getQuotaPolicy();
+    const nextVersion = existing ? existing.version + 1 : 1;
+    const revokedPolicy = signQuotaPolicy({
+      privateKey: cfg.adminPrivateKey,
+      version: nextVersion,
+      updatedAtMs: Date.now(),
+      rules: {},
+      revoked: true
+    });
+    const res = meshStore.setQuotaPolicy(revokedPolicy, {
+      trustedAdminPublicKey: revokedPolicy.adminPublicKey,
+      allowSameVersion: false
+    });
+    if (!res.accepted) {
+      throw Object.assign(new Error(`重置管理员失败 (${res.reason})`), { statusCode: 400 });
+    }
+    configStore.update({
+      adminPrivateKey: '',
+      trustedAdminPublicKey: '',
+      dismissedQuotaWarnKey: ''
+    });
+    if (lanNode) {
+      try { void lanNode.discoverAndSyncNow(); } catch { /* ignore */ }
+    }
+    return {
+      ok: true,
+      reset: true,
+      quotaPolicy: null,
+      config: configStore.getPublicConfig()
+    };
+  };
+
   const dismissQuotaWarnPayload = body => {
     const key = typeof body?.key === 'string' ? body.key.trim().slice(0, 128) : '';
     configStore.update({ dismissedQuotaWarnKey: key });
@@ -511,12 +580,13 @@ export async function startSidecarServer({
       patch.hubUrl = normalized;
     }
     const updated = configStore.update(patch);
+    const accountChanged = updated.trackedAccount !== prevTrackedAccount;
+    const epochChanged = updated.dataEpoch !== prevCfg.dataEpoch;
     if (updated.memberId !== prevMemberId) {
       try { meshStore.deleteMember(prevMemberId); } catch { /* ignore */ }
       try { refreshLocalIntoMesh({ force: true, replaceBuckets: true, replaceLocalQuotaPools: true }); } catch { /* ignore */ }
-    } else if (updated.trackedAccount !== prevTrackedAccount || updated.shareAccountLabel !== prevShareAccountLabel) {
-      const accountChanged = updated.trackedAccount !== prevTrackedAccount;
-      try { refreshLocalIntoMesh({ force: true, replaceBuckets: accountChanged, replaceLocalQuotaPools: accountChanged }); } catch { /* ignore */ }
+    } else if (accountChanged || epochChanged || updated.shareAccountLabel !== prevShareAccountLabel) {
+      try { refreshLocalIntoMesh({ force: true, replaceBuckets: accountChanged || epochChanged, replaceLocalQuotaPools: accountChanged }); } catch { /* ignore */ }
     }
     await reconcileLanNode();
     resetScheduler();
@@ -629,7 +699,7 @@ export async function startSidecarServer({
             return cur && cur !== cfg.trackedAccount;
           })()
         ),
-        quotaPolicy: meshStore.getQuotaPolicy(),
+        quotaPolicy: getActiveQuotaPolicy(),
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
@@ -688,7 +758,7 @@ export async function startSidecarServer({
             return cur && cur !== cfg.trackedAccount;
           })()
         ),
-        quotaPolicy: meshStore.getQuotaPolicy(),
+        quotaPolicy: getActiveQuotaPolicy(),
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
@@ -725,6 +795,12 @@ export async function startSidecarServer({
       range,
       summary: data,
       localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
+      usingOtherAccount: Boolean(
+        cfg.trackedAccount && (() => {
+          const cur = getCurrentAccountEmail(ptDir);
+          return cur && cur !== cfg.trackedAccount;
+        })()
+      ),
       updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, data?.members || []),
       config: configStore.getPublicConfig()
     };
@@ -856,8 +932,10 @@ export async function startSidecarServer({
       case 'lan-status': return { ok: true, lan: getLanStatus() };
       case 'lan-discover': return lanDiscoverPayload();
       case 'lan-delete-member': return deleteLanMemberPayload(params.memberId);
+      case 'quota-toast-check': return getQuotaToastCheckPayload();
       case 'quota-policy-create-admin': return createQuotaAdminPayload();
       case 'quota-policy-save': return saveQuotaPolicyPayload(params);
+      case 'quota-policy-reset-admin': return resetQuotaAdminPayload();
       case 'quota-policy-dismiss-warn': return dismissQuotaWarnPayload(params);
       case 'apply-update': return applyUpdatePayload();
       case 'update-status': return { ok: true, state: readUpdateState(dataDir) };
@@ -947,6 +1025,11 @@ export async function startSidecarServer({
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/quota-toast-check') {
+        sendJson(res, 200, getQuotaToastCheckPayload());
+        return;
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/quota-policy/create-admin') {
         sendJson(res, 200, createQuotaAdminPayload());
         return;
@@ -955,6 +1038,11 @@ export async function startSidecarServer({
       if (req.method === 'POST' && url.pathname === '/api/quota-policy/save') {
         const body = await readJsonBody(req);
         sendJson(res, 200, await saveQuotaPolicyPayload(body));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/quota-policy/reset-admin') {
+        sendJson(res, 200, resetQuotaAdminPayload());
         return;
       }
 
