@@ -116,6 +116,7 @@ export async function startSidecarServer({
   powertoolsDataDir,
   antigravityDataDir,
   antigravityCliDataDir,
+  orcaDataDir,
   pluginDataDir,
   pluginDir = fileURLToPath(new URL('../..', import.meta.url)),
   enableScheduler = true,
@@ -167,6 +168,8 @@ export async function startSidecarServer({
       powertoolsDataDir: ptDir,
       antigravityDataDir,
       antigravityCliDataDir,
+      orcaDataDir,
+      env,
       nativeCacheDir: dataDir,
       sinceMs,
       trackedAccount: cfg.trackedAccount
@@ -466,6 +469,8 @@ export async function startSidecarServer({
       powertoolsDataDir: ptDir,
       antigravityDataDir,
       antigravityCliDataDir,
+      orcaDataDir,
+      env,
       nativeCacheDir: dataDir,
       sinceMs: 0,
       trackedAccount: cfg.trackedAccount
