@@ -1018,6 +1018,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           stats.appendChild(el('span', '', fmtTokens(m.totalTokens)));
           stats.appendChild(el('span', '', fmtUsd(m.costUsd)));
           stats.appendChild(el('span', '', '缓存 ' + (m.cacheHitPercent == null ? '-' : m.cacheHitPercent.toFixed(1) + '%')));
+          if (m.accountLabel) stats.appendChild(el('span', '', '账号 ' + m.accountLabel));
           if (m.topModelName) stats.appendChild(el('span', '', '主力 ' + m.topModelName));
           row.appendChild(stats);
 
@@ -1239,6 +1240,12 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           if (res.cacheSource === 'antigravity-native') {
             wrap.appendChild(el('div', 'ptmod-fu-meta', '数据源：Antigravity 原生会话直读（无需安装 Powertools）'));
           }
+          if (res.config && res.config.trackedAccount) {
+            const msg = res.reason === 'account-timeline-unavailable'
+              ? ('已启用账号筛选（' + res.config.trackedAccount + '），但未找到 Powertools account-timeline.json，暂无法归属历史请求')
+              : ('统计范围：仅本机账号 ' + res.config.trackedAccount + '（按账号切换时间线本地筛选，绝不上传邮箱）');
+            wrap.appendChild(el('div', 'ptmod-fu-meta', msg));
+          }
           wrap.appendChild(buildKpiGrid(summary, summary.sparkline || []));
           wrap.appendChild(buildModelsCard(summary.models || []));
           localPanel.appendChild(wrap);
@@ -1253,6 +1260,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
         try {
           const res = await api('/api/config');
           const cfg = res.config || {};
+          const localAccounts = Array.isArray(res.localAccounts) ? res.localAccounts : [];
           const lan = res.lan || { active: false, localAddresses: [], peers: [] };
           updateStatusDot(cfg);
           selectedColor = cfg.memberColor || '#ec4899';
@@ -1276,6 +1284,42 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           }
           fMode.appendChild(modeSelect);
           form.appendChild(fMode);
+
+          const fTracked = el('div', 'ptmod-fu-field');
+          fTracked.appendChild(el('label', 'ptmod-fu-label', '统计账号筛选（仅存本机，绝不同步）'));
+          const trackedSelect = document.createElement('select');
+          trackedSelect.className = 'ptmod-fu-input';
+          const allOpt = document.createElement('option');
+          allOpt.value = '';
+          allOpt.textContent = '全部账号（不筛选）';
+          trackedSelect.appendChild(allOpt);
+          const knownEmails = new Set();
+          for (const acct of localAccounts) {
+            const email = acct && acct.email ? String(acct.email) : '';
+            if (!email || knownEmails.has(email)) continue;
+            knownEmails.add(email);
+            const opt = document.createElement('option');
+            opt.value = email;
+            opt.textContent = email + (acct.hasSnapshot ? '' : '（暂无额度快照）');
+            trackedSelect.appendChild(opt);
+          }
+          if (cfg.trackedAccount && !knownEmails.has(cfg.trackedAccount)) {
+            const curOpt = document.createElement('option');
+            curOpt.value = cfg.trackedAccount;
+            curOpt.textContent = cfg.trackedAccount + '（当前配置）';
+            trackedSelect.appendChild(curOpt);
+          }
+          trackedSelect.value = cfg.trackedAccount || '';
+          fTracked.appendChild(trackedSelect);
+          const shareAcctRow = el('label', 'ptmod-fu-toggle');
+          shareAcctRow.style.marginTop = '6px';
+          shareAcctRow.appendChild(el('span', '', '向家庭组展示筛选账号（脱敏，如 ab***@example.com）'));
+          const shareAcctCheck = document.createElement('input');
+          shareAcctCheck.type = 'checkbox';
+          shareAcctCheck.checked = cfg.shareAccountLabel === true;
+          shareAcctRow.appendChild(shareAcctCheck);
+          fTracked.appendChild(shareAcctRow);
+          form.appendChild(fTracked);
 
           const fName = el('div', 'ptmod-fu-field');
           fName.appendChild(el('label', 'ptmod-fu-label', '成员昵称（默认匿名代号，不读取用户名/计算机名）'));
@@ -1545,6 +1589,8 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
                 autoSync: autoCheck.checked,
                 syncIntervalMinutes: Number(intInput.value) || 5,
                 syncLookbackDays: Number(daysInput.value) || 30,
+                trackedAccount: trackedSelect.value,
+                shareAccountLabel: shareAcctCheck.checked,
                 allowLanBundleUpdate: lanBundleCheck.checked
               };
               if (rolledAnonymous) payload.nameCustomized = false;
