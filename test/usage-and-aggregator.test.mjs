@@ -15,7 +15,12 @@ import {
   validateSyncPayload
 } from '../lib/aggregator.mjs';
 import { BASELINE_RATES, canonicalModelId, estimateRequestCost, modelDisplayName } from '../lib/pricing.mjs';
-import { readPowertoolsIncludeCli, readPowertoolsUsage, sanitizeUsageRecord } from '../lib/usage-reader.mjs';
+import {
+  readPowertoolsExternalAcpOptions,
+  readPowertoolsIncludeCli,
+  readPowertoolsUsage,
+  sanitizeUsageRecord
+} from '../lib/usage-reader.mjs';
 
 test('canonicalModelId and modelDisplayName match Powertools conventions', () => {
   assert.equal(canonicalModelId('Gemini Neon (High)'), 'gemini-neon');
@@ -212,7 +217,7 @@ test('compareSemver and detectNewerPeerVersion find highest peer version cleanly
   assert.match(found.upgradePrompt, /v1\.1\.0/);
 });
 
-function writeMockPowertoolsCaches(ptDir, { archiveRows = [], cachedRows = [] } = {}) {
+function writeMockPowertoolsCaches(ptDir, { archiveRows = [], cachedRows = [], archiveJson = null, dbEventsJson = null } = {}) {
   mkdirSync(ptDir, { recursive: true });
   if (archiveRows.length > 0) {
     const db = new DatabaseSync(join(ptDir, 'usage-history-cache.sqlite'));
@@ -231,6 +236,12 @@ function writeMockPowertoolsCaches(ptDir, { archiveRows = [], cachedRows = [] } 
       stmt.run(JSON.stringify(r));
     }
     db.close();
+  }
+  if (archiveJson !== null) {
+    writeFileSync(join(ptDir, 'usage-history-cache.json'), JSON.stringify(archiveJson));
+  }
+  if (dbEventsJson !== null) {
+    writeFileSync(join(ptDir, 'db-events-cache.json'), JSON.stringify(dbEventsJson));
   }
 }
 
@@ -312,6 +323,122 @@ test('readPowertoolsUsage merges CLI caches following includeCliUsage, timeline,
     });
     assert.equal(isolatedRes.records.length, 1);
     assert.equal(isolatedRes.cliRecordCount, 0);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('readPowertoolsUsage merges external ACP caches following settings toggles and Powertools account attribution', () => {
+  const home = mkdtempSync(join(tmpdir(), 'fu-ext-acp-'));
+  try {
+    const ptDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+    const t1 = Date.UTC(2026, 11, 30, 1, 0, 0);
+    const t2 = Date.UTC(2026, 11, 30, 2, 0, 0);
+
+    // 主目录写一条 app 记录，时间线 t1 指向 alice，但再放一条自带 bob 邮箱的 app 记录
+    writeMockPowertoolsCaches(ptDir, {
+      archiveRows: [
+        {
+          conversation_id: 'app-c1',
+          id: 'a1',
+          timestamp_ms: t1,
+          payload: { conversationId: 'app-c1', id: 'a1', source: 'app', model: 'Gemini Neon', timestampMs: t1, inputTokens: 100, status: 'success' }
+        },
+        {
+          conversation_id: 'app-c2',
+          id: 'a2',
+          timestamp_ms: t1 + 500,
+          payload: { conversationId: 'app-c2', id: 'a2', source: 'app', accountEmail: 'bob@example.com', model: 'Gemini Neon', timestampMs: t1 + 500, inputTokens: 150, status: 'success' }
+        }
+      ]
+    });
+
+    // 外部目录 1：sqlite 里的 orca（1 条带 alice 邮箱，1 条无邮箱）
+    writeMockPowertoolsCaches(join(ptDir, 'external', '0123456789abcdef'), {
+      archiveRows: [
+        {
+          conversation_id: 'orca-c1',
+          id: 'o1',
+          timestamp_ms: t1 + 1000,
+          payload: { conversationId: 'orca-c1', id: 'o1', source: 'orca', accountEmail: 'alice@example.com', model: 'Gemini Neon', timestampMs: t1 + 1000, inputTokens: 200, status: 'success' }
+        }
+      ],
+      cachedRows: [
+        { source: 'orca', model: 'Gemini Neon', timestampMs: t2, inputTokens: 250, status: 'success' }
+      ]
+    });
+
+    // 外部目录 2：json 里的 t3 / kettu / acp / 缺 source（无 id 验证兜底 key 不冲突）
+    writeMockPowertoolsCaches(join(ptDir, 'external', 'fedcba9876543210'), {
+      archiveJson: [
+        { source: 't3', model: 'Gemini Neon', timestampMs: t1 + 2000, inputTokens: 300, status: 'success' },
+        { model: 'Gemini Neon', timestampMs: t1 + 3000, inputTokens: 350, status: 'success' }
+      ],
+      dbEventsJson: {
+        version: 4,
+        files: {
+          'c1.db': {
+            stamp: '1:1',
+            events: [
+              { source: 'kettu', model: 'Gemini Neon', timestampMs: t2 + 1000, inputTokens: 400, status: 'success' },
+              { source: 'acp', model: 'Gemini Neon', timestampMs: t2 + 2000, inputTokens: 450, status: 'success' }
+            ]
+          }
+        }
+      }
+    });
+
+    // 非法目录名：必须被忽略
+    writeMockPowertoolsCaches(join(ptDir, 'external', 'not-a-hash'), {
+      cachedRows: [
+        { source: 'orca', model: 'Gemini Neon', timestampMs: t2 + 3000, inputTokens: 999, status: 'success' }
+      ]
+    });
+
+    // (a) 无 settings.json 时外部开关默认全关
+    assert.deepEqual(readPowertoolsExternalAcpOptions(ptDir), { t3: false, orca: false, kettu: false, acp: false });
+    const defaultRes = readPowertoolsUsage({ home, env: {}, rates: BASELINE_RATES, allowNativeFallback: false });
+    assert.equal(defaultRes.externalIncluded, false);
+    assert.equal(defaultRes.externalRecordCount, 0);
+    assert.equal(defaultRes.records.length, 2);
+
+    // (b) 仅开启 includeOrcaAcp 时只计入 orca（2 条），非法目录被忽略
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({ includeOrcaAcp: true }));
+    const orcaOnlyRes = readPowertoolsUsage({ home, env: {}, rates: BASELINE_RATES, allowNativeFallback: false });
+    assert.equal(orcaOnlyRes.externalIncluded, true);
+    assert.equal(orcaOnlyRes.externalRecordCount, 2);
+    assert.equal(orcaOnlyRes.records.length, 4);
+    assert.equal(orcaOnlyRes.records.filter(r => r.source === 'orca').length, 2);
+
+    // (c) 开启 includeExternalAcp 时四类全部计入，缺 source 计为 t3，兜底 key 无冲突（2 app + 6 external）
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({ includeExternalAcp: true }));
+    const allExtRes = readPowertoolsUsage({ home, env: {}, rates: BASELINE_RATES, allowNativeFallback: false });
+    assert.equal(allExtRes.externalIncluded, true);
+    assert.equal(allExtRes.externalRecordCount, 6);
+    assert.equal(allExtRes.records.length, 8);
+    assert.equal(allExtRes.records.filter(r => r.source === 't3').length, 2);
+    assert.equal(allExtRes.records.filter(r => r.source === 'kettu').length, 1);
+    assert.equal(allExtRes.records.filter(r => r.source === 'acp').length, 1);
+
+    // (d)(e) trackedAccount='alice@example.com' + timeline 指向 alice：
+    //        - a1（app 无邮箱，时间线=alice）计入
+    //        - a2（app 自带 bob 邮箱）排除（验证自带邮箱优先于时间线）
+    //        - o1（orca 自带 alice 邮箱）计入
+    //        - 其余无邮箱外部记录均排除
+    writeFileSync(join(ptDir, 'account-timeline.json'), JSON.stringify([
+      { email: 'alice@example.com', sinceMs: t1 }
+    ]));
+    const aliceRes = readPowertoolsUsage({
+      home,
+      env: {},
+      trackedAccount: 'alice@example.com',
+      rates: BASELINE_RATES,
+      allowNativeFallback: false
+    });
+    assert.equal(aliceRes.records.length, 2);
+    assert.equal(aliceRes.externalRecordCount, 1);
+    assert.equal(aliceRes.records.filter(r => r.source === 'app').length, 1);
+    assert.equal(aliceRes.records.filter(r => r.source === 'orca').length, 1);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
