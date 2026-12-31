@@ -1,6 +1,6 @@
 {
   "name": "agy-powertools-mods-family-usage",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Read-only Agy Powertools companion plugin and lightweight hub for aggregating family group usage metrics.",
   "type": "module",
   "engines": {

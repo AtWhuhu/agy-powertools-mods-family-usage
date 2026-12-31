@@ -176,9 +176,19 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       padding: 9px 11px;
       display: flex;
       flex-direction: column;
+      flex-wrap: wrap;
+      min-width: 0;
       gap: 7px;
       font-size: 11px;
       line-height: 1.45;
+      box-sizing: border-box;
+    }
+    .ptmod-fu-update > span {
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.5;
     }
     a.ptmod-fu-btn {
       text-decoration: none;
@@ -418,6 +428,16 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
     }
+    .ptmod-fu-hint {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.55;
+      font-size: 11px;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
     .ptmod-fu-row-val {
       font-size: 12px;
       font-weight: var(--agy-fw-semibold, 600);
@@ -504,6 +524,14 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
       gap: 8px;
       font-size: 12px;
       padding: 4px 0;
+    }
+    .ptmod-fu-toggle > span {
+      min-width: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .ptmod-fu-toggle > input[type="checkbox"] {
+      flex-shrink: 0;
     }
     .ptmod-fu-actions {
       display: flex;
@@ -1062,15 +1090,15 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
         card.appendChild(head);
 
         if (lan?.localAddresses && lan.localAddresses.length) {
-          card.appendChild(el('div', 'ptmod-fu-meta', '本机地址：' + lan.localAddresses.join(' , ')));
+          card.appendChild(el('div', 'ptmod-fu-meta ptmod-fu-hint', '本机地址：' + lan.localAddresses.join(' , ')));
         }
         if (lan?.udpWarning) {
-          card.appendChild(el('div', 'ptmod-fu-meta', 'UDP 发现受限：' + lan.udpWarning + '（可手动填入家人 IP:端口）'));
+          card.appendChild(el('div', 'ptmod-fu-meta ptmod-fu-hint', 'UDP 发现受限：' + lan.udpWarning + '（可手动填入家人 IP:端口）'));
         }
 
         const peerList = Array.isArray(lan?.peers) ? lan.peers : [];
         if (!peerList.length) {
-          card.appendChild(el('div', 'ptmod-fu-meta', '暂未发现其他局域网成员；请确认对方已开启 Antigravity、同一 Wi-Fi 且填写了相同的家庭口令。'));
+          card.appendChild(el('div', 'ptmod-fu-meta ptmod-fu-hint', '暂未发现其他局域网成员；请确认对方已开启 Antigravity、同一 Wi-Fi 且填写了相同的家庭口令。'));
           return card;
         }
 
@@ -1102,9 +1130,11 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           updateStatusDot(res.config);
           if (!res.configured) {
             const card = el('div', 'ptmod-fu-card');
-            const hint = res.syncMode === 'hub'
-              ? '尚未配置家庭汇总服务地址与口令。请先切换到「同步设置」填写，或在「本机用量」先查看当前设备数据。'
-              : '为保护公共网络隐私，新安装不会默认开放局域网端口（0.0.0.0）。请切换到「同步设置」生成或填写至少 6 位的自定义家庭口令，与家人保持一致即可自动发现并互相同步。';
+            const hint = res.reason === 'account-not-selected'
+              ? '为避免把个人账号的用量广播出去，新安装需先在「同步设置」中选择哪一个是家庭组共享账号，选定后才会开始局域网广播与同步。'
+              : (res.syncMode === 'hub'
+                ? '尚未配置家庭汇总服务地址与口令。请先切换到「同步设置」填写，或在「本机用量」先查看当前设备数据。'
+                : '为保护公共网络隐私，新安装不会默认开放局域网端口（0.0.0.0）。请切换到「同步设置」生成或填写至少 6 位的自定义家庭口令，与家人保持一致即可自动发现并互相同步。');
             card.appendChild(el('div', 'ptmod-fu-empty', hint));
             const goBtn = el('button', 'ptmod-fu-btn ptmod-fu-btn-primary', '前往同步设置');
             goBtn.type = 'button';
@@ -1190,8 +1220,19 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
             clear(familyPanel);
             const wrap = el('div', 'ptmod-fu-app');
             wrap.style.gap = '10px';
+            if (res.config && res.config.accountSelection === 'legacy' && Number(res.localAccountCount || 0) >= 2 && !res.config.trackedAccount) {
+              const acctBar = el('div', 'ptmod-fu-update');
+              acctBar.appendChild(el('span', '',
+                '检测到本机登录过 ' + res.localAccountCount + ' 个账号，当前正在统计「全部账号」。为避免把个人独享号混进家庭组，请前往「同步设置」指定哪一个是家庭组账号。'
+              ));
+              const pickBtn = el('button', 'ptmod-fu-btn ptmod-fu-btn-primary', '去选择家庭组账号');
+              pickBtn.type = 'button';
+              pickBtn.addEventListener('click', () => switchTab('settings'));
+              acctBar.appendChild(pickBtn);
+              wrap.appendChild(acctBar);
+            }
             if (res.config && res.config.usingWeakDefaultToken) {
-              const weakBar = el('div', 'ptmod-fu-meta',
+              const weakBar = el('div', 'ptmod-fu-meta ptmod-fu-hint',
                 '安全提醒：当前仍在使用旧版默认弱口令（token），公共 Wi-Fi 下存在泄露风险。请前往「同步设置」更换为至少 6 位的自定义口令（更换前已禁用局域网直传更新）。'
               );
               weakBar.style.padding = '8px 12px';
@@ -1238,13 +1279,13 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           const wrap = el('div', 'ptmod-fu-app');
           wrap.style.gap = '10px';
           if (res.cacheSource === 'antigravity-native') {
-            wrap.appendChild(el('div', 'ptmod-fu-meta', '数据源：Antigravity 原生会话直读（无需安装 Powertools）'));
+            wrap.appendChild(el('div', 'ptmod-fu-meta ptmod-fu-hint', '数据源：Antigravity 原生会话直读（无需安装 Powertools）'));
           }
           if (res.config && res.config.trackedAccount) {
             const msg = res.reason === 'account-timeline-unavailable'
               ? ('已启用账号筛选（' + res.config.trackedAccount + '），但未找到 Powertools account-timeline.json，暂无法归属历史请求')
               : ('统计范围：仅本机账号 ' + res.config.trackedAccount + '（按账号切换时间线本地筛选，绝不上传邮箱）');
-            wrap.appendChild(el('div', 'ptmod-fu-meta', msg));
+            wrap.appendChild(el('div', 'ptmod-fu-meta ptmod-fu-hint', msg));
           }
           wrap.appendChild(buildKpiGrid(summary, summary.sparkline || []));
           wrap.appendChild(buildModelsCard(summary.models || []));
@@ -1286,12 +1327,12 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           form.appendChild(fMode);
 
           const fTracked = el('div', 'ptmod-fu-field');
-          fTracked.appendChild(el('label', 'ptmod-fu-label', '统计账号筛选（仅存本机，绝不同步）'));
+          fTracked.appendChild(el('label', 'ptmod-fu-label', '家庭组共享账号（仅统计并同步所选账号，邮箱仅存本机）'));
           const trackedSelect = document.createElement('select');
           trackedSelect.className = 'ptmod-fu-input';
           const allOpt = document.createElement('option');
           allOpt.value = '';
-          allOpt.textContent = '全部账号（不筛选）';
+          allOpt.textContent = '全部账号（本机只登录过家庭组账号时选此项）';
           trackedSelect.appendChild(allOpt);
           const knownEmails = new Set();
           for (const acct of localAccounts) {
@@ -1309,8 +1350,38 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
             curOpt.textContent = cfg.trackedAccount + '（当前配置）';
             trackedSelect.appendChild(curOpt);
           }
-          trackedSelect.value = cfg.trackedAccount || '';
+          const needsAccountPick = cfg.accountSelection === 'unset' && localAccounts.length >= 1;
+          if (needsAccountPick) {
+            const unsetOpt = document.createElement('option');
+            unsetOpt.value = '__unset__';
+            unsetOpt.textContent = '请选择家庭组共享账号（必选）';
+            trackedSelect.insertBefore(unsetOpt, trackedSelect.firstChild);
+            trackedSelect.value = '__unset__';
+          } else {
+            trackedSelect.value = cfg.trackedAccount || '';
+          }
           fTracked.appendChild(trackedSelect);
+          if (needsAccountPick) {
+            const unsetHint = el('div', 'ptmod-fu-meta ptmod-fu-hint',
+              '新安装需先选择家庭组共享账号，选定前不会广播或同步任何用量。'
+            );
+            unsetHint.style.padding = '8px 10px';
+            unsetHint.style.borderRadius = '8px';
+            unsetHint.style.border = '1px solid color-mix(in srgb, var(--warning, #f59e0b) 45%, transparent)';
+            unsetHint.style.background = 'color-mix(in srgb, var(--warning, #f59e0b) 12%, transparent)';
+            unsetHint.style.color = 'var(--foreground)';
+            fTracked.appendChild(unsetHint);
+          } else if (cfg.accountSelection === 'legacy' && localAccounts.length >= 2 && !cfg.trackedAccount) {
+            const multiHint = el('div', 'ptmod-fu-meta ptmod-fu-hint',
+              '检测到本机登录过 ' + localAccounts.length + ' 个账号，建议选择哪一个是家庭组共享账号，以免把个人独享号混入统计（切换后全组会自动清理旧账号残留）。'
+            );
+            multiHint.style.padding = '8px 10px';
+            multiHint.style.borderRadius = '8px';
+            multiHint.style.border = '1px solid color-mix(in srgb, var(--warning, #f59e0b) 45%, transparent)';
+            multiHint.style.background = 'color-mix(in srgb, var(--warning, #f59e0b) 12%, transparent)';
+            multiHint.style.color = 'var(--foreground)';
+            fTracked.appendChild(multiHint);
+          }
           const shareAcctRow = el('label', 'ptmod-fu-toggle');
           shareAcctRow.style.marginTop = '6px';
           shareAcctRow.appendChild(el('span', '', '向家庭组展示筛选账号（脱敏，如 ab***@example.com）'));
@@ -1387,9 +1458,9 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
 
           const lanWrap = el('div', 'ptmod-fu-form');
           if (lan.localAddresses && lan.localAddresses.length) {
-            lanWrap.appendChild(el('div', 'ptmod-fu-meta', '本机局域网监听：' + lan.localAddresses.join(' , ')));
+            lanWrap.appendChild(el('div', 'ptmod-fu-meta ptmod-fu-hint', '本机局域网监听：' + lan.localAddresses.join(' , ')));
           } else {
-            lanWrap.appendChild(el('div', 'ptmod-fu-meta', '提示：填写家庭口令并保存后，将自动启动局域网发现与同步监听。'));
+            lanWrap.appendChild(el('div', 'ptmod-fu-meta ptmod-fu-hint', '提示：填写家庭口令并保存后，将自动启动局域网发现与同步监听。'));
           }
           const lanGrid = el('div', 'ptmod-fu-grid-2');
           const fPeerPort = el('div', 'ptmod-fu-field');
@@ -1460,7 +1531,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           tokenRow.appendChild(copyTokenBtn);
           fToken.appendChild(tokenRow);
           if (cfg.usingWeakDefaultToken) {
-            const weakWarn = el('div', 'ptmod-fu-meta',
+            const weakWarn = el('div', 'ptmod-fu-meta ptmod-fu-hint',
               '安全提醒：当前仍在使用旧版公开弱口令（token），在公共 Wi-Fi 下存在泄露风险，建议尽快更换为至少 6 位的自定义口令（更换前已强制禁用局域网直传更新）。'
             );
             weakWarn.style.padding = '8px 10px';
@@ -1480,7 +1551,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           lanBundleToggleRow.appendChild(lanBundleCheck);
           form.appendChild(lanBundleToggleRow);
 
-          const lanBundleRiskBox = el('div', 'ptmod-fu-meta', '');
+          const lanBundleRiskBox = el('div', 'ptmod-fu-meta ptmod-fu-hint', '');
           lanBundleRiskBox.style.padding = '8px 10px';
           lanBundleRiskBox.style.borderRadius = '8px';
           const syncLanBundleRiskBox = () => {
@@ -1539,7 +1610,7 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
           actions.appendChild(testBtn);
           form.appendChild(actions);
 
-          const statusMeta = el('div', 'ptmod-fu-meta',
+          const statusMeta = el('div', 'ptmod-fu-meta ptmod-fu-hint',
             cfg.lastSyncAtMs
               ? ('最近同步：' + fmtRelative(cfg.lastSyncAtMs) + ' · ' + cfg.lastSyncBuckets + ' 个小时桶' + (cfg.lastSyncError ? ' · 上次错误：' + cfg.lastSyncError : ''))
               : '尚未执行过同步'
@@ -1589,10 +1660,10 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
                 autoSync: autoCheck.checked,
                 syncIntervalMinutes: Number(intInput.value) || 5,
                 syncLookbackDays: Number(daysInput.value) || 30,
-                trackedAccount: trackedSelect.value,
                 shareAccountLabel: shareAcctCheck.checked,
                 allowLanBundleUpdate: lanBundleCheck.checked
               };
+              if (trackedSelect.value !== '__unset__') payload.trackedAccount = trackedSelect.value;
               if (rolledAnonymous) payload.nameCustomized = false;
               if (tokenInput.value.trim()) payload.familyToken = tokenInput.value.trim();
               const saved = await api('/api/config', { method: 'POST', body: payload });
@@ -1602,7 +1673,11 @@ export function renderSidecarHtml({ version = '1.0.0', language = 'zh-CN' } = {}
               tokenInput.placeholder = saved.config.hasFamilyToken
                 ? ('已保存 (' + saved.config.familyTokenHint + ')，留空保持不变')
                 : '填写至少 6 位自定义口令，或点击生成随机口令';
-              showNotice('配置已保存，局域网 P2P / 自动同步已更新。', 'ok');
+              if (saved.config && saved.config.accountSelection === 'unset') {
+                showNotice('配置已保存；选定家庭组共享账号后才会开始广播与同步。', 'info');
+              } else {
+                showNotice('配置已保存，局域网 P2P / 自动同步已更新。', 'ok');
+              }
             } catch (err) {
               showNotice('保存失败：' + (err?.message || err), 'error');
             } finally {

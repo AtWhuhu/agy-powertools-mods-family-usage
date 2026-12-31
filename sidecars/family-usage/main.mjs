@@ -155,7 +155,7 @@ export async function startSidecarServer({
     return cachedLocalBundle;
   };
 
-  const refreshLocalIntoMesh = ({ force = false, replaceBuckets = false } = {}) => {
+  const refreshLocalIntoMesh = ({ force = false, replaceBuckets = false, replaceLocalQuotaPools = false } = {}) => {
     const now = Date.now();
     if (!force && now - lastLocalRefreshMs < 5000) {
       return { available: true, skipped: true, buckets: [] };
@@ -187,11 +187,12 @@ export async function startSidecarServer({
           memberName: cfg.memberName,
           memberColor: cfg.memberColor,
           pluginVersion: PLUGIN_VERSION,
-          accountLabel
+          accountLabel,
+          dataEpoch: cfg.dataEpoch || 0
         },
         [],
         now,
-        { fineBuckets: [], quotaSnapshots, replaceBuckets }
+        { fineBuckets: [], quotaSnapshots, replaceBuckets, replaceLocalQuotaPools }
       );
       lastLocalRefreshMs = now;
       return { available: false, source: 'none', reason: usage.reason, buckets: [] };
@@ -204,19 +205,24 @@ export async function startSidecarServer({
         memberName: cfg.memberName,
         memberColor: cfg.memberColor,
         pluginVersion: PLUGIN_VERSION,
-        accountLabel
+        accountLabel,
+        dataEpoch: cfg.dataEpoch || 0
       },
       buckets,
       now,
-      { fineBuckets, quotaSnapshots, replaceBuckets }
+      { fineBuckets, quotaSnapshots, replaceBuckets, replaceLocalQuotaPools }
     );
     lastLocalRefreshMs = now;
     return { available: true, source: usage.source, buckets };
   };
 
+  const isAccountGated = (cfg = configStore.get()) => (
+    cfg.accountSelection === 'unset' && listLocalAccounts({ powertoolsDataDir: ptDir, home }).length >= 1
+  );
+
   const reconcileLanNode = async () => {
     const cfg = configStore.get();
-    const shouldRun = !disposed && (cfg.syncMode === 'lan' || cfg.syncMode === 'both') && Boolean(cfg.familyToken);
+    const shouldRun = !disposed && (cfg.syncMode === 'lan' || cfg.syncMode === 'both') && Boolean(cfg.familyToken) && !isAccountGated(cfg);
     const nextKey = shouldRun
       ? `${cfg.syncMode}|${cfg.familyToken}|${cfg.lanPeerPort}|${cfg.lanDiscoveryPort}`
       : '';
@@ -260,6 +266,9 @@ export async function startSidecarServer({
     const initialCfg = configStore.get();
     if (!initialCfg.familyToken) {
       return { ok: false, error: '请先填写家庭口令（FAMILY_TOKEN）' };
+    }
+    if (isAccountGated(initialCfg)) {
+      return { ok: false, error: '请先在「同步设置」中选择家庭组共享账号，选定后才会开始广播与同步' };
     }
     const initUseLan = initialCfg.syncMode === 'lan' || initialCfg.syncMode === 'both';
     const initUseHub = initialCfg.syncMode === 'hub' || initialCfg.syncMode === 'both';
@@ -376,7 +385,7 @@ export async function startSidecarServer({
     }
     if (!enableScheduler || disposed) return;
     const cfg = configStore.get();
-    const canSync = cfg.autoSync && Boolean(cfg.familyToken) && (cfg.syncMode === 'lan' || cfg.syncMode === 'both' || Boolean(cfg.hubUrl));
+    const canSync = cfg.autoSync && Boolean(cfg.familyToken) && !isAccountGated(cfg) && (cfg.syncMode === 'lan' || cfg.syncMode === 'both' || Boolean(cfg.hubUrl));
     if (!canSync) return;
 
     const intervalMs = Math.max(1, cfg.syncIntervalMinutes) * 60 * 1000;
@@ -425,9 +434,10 @@ export async function startSidecarServer({
     const updated = configStore.update(patch);
     if (updated.memberId !== prevMemberId) {
       try { meshStore.deleteMember(prevMemberId); } catch { /* ignore */ }
-      try { refreshLocalIntoMesh({ force: true, replaceBuckets: true }); } catch { /* ignore */ }
+      try { refreshLocalIntoMesh({ force: true, replaceBuckets: true, replaceLocalQuotaPools: true }); } catch { /* ignore */ }
     } else if (updated.trackedAccount !== prevTrackedAccount || updated.shareAccountLabel !== prevShareAccountLabel) {
-      try { refreshLocalIntoMesh({ force: true, replaceBuckets: updated.trackedAccount !== prevTrackedAccount }); } catch { /* ignore */ }
+      const accountChanged = updated.trackedAccount !== prevTrackedAccount;
+      try { refreshLocalIntoMesh({ force: true, replaceBuckets: accountChanged, replaceLocalQuotaPools: accountChanged }); } catch { /* ignore */ }
     }
     await reconcileLanNode();
     resetScheduler();
@@ -494,6 +504,18 @@ export async function startSidecarServer({
     const now = Date.now();
     const cfg = configStore.get();
 
+    if (cfg.familyToken && isAccountGated(cfg)) {
+      return {
+        ok: true,
+        configured: false,
+        reason: 'account-not-selected',
+        syncMode: cfg.syncMode,
+        localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
+        config: configStore.getPublicConfig(),
+        lan: getLanStatus()
+      };
+    }
+
     if (cfg.syncMode === 'lan') {
       if (!cfg.familyToken) {
         return {
@@ -519,6 +541,7 @@ export async function startSidecarServer({
         range,
         summary,
         sharedQuota,
+        localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
@@ -570,6 +593,7 @@ export async function startSidecarServer({
         range,
         summary,
         sharedQuota,
+        localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
         lan: getLanStatus(),
         updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, summary?.members || []),
         config: configStore.getPublicConfig()
@@ -605,6 +629,7 @@ export async function startSidecarServer({
       syncMode: 'hub',
       range,
       summary: data,
+      localAccountCount: listLocalAccounts({ powertoolsDataDir: ptDir, home }).length,
       updateNotice: detectNewerPeerVersion(PLUGIN_VERSION, data?.members || []),
       config: configStore.getPublicConfig()
     };

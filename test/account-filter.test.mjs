@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { startSidecarServer } from '../sidecars/family-usage/main.mjs';
 import {
   listLocalAccounts,
   maskAccountEmail,
@@ -232,17 +233,40 @@ test('config store persists and validates trackedAccount', () => {
     const store = createConfigStore({ dataDir });
     assert.equal(store.get().trackedAccount, '');
     assert.equal(store.getPublicConfig().trackedAccount, '');
+    assert.equal(store.get().accountSelection, 'unset');
+    assert.equal(store.getPublicConfig().accountSelection, 'unset');
+    assert.equal(store.get().dataEpoch, 0);
     assert.equal(store.get().shareAccountLabel, false);
     assert.equal(store.getPublicConfig().shareAccountLabel, false);
 
     store.update({ trackedAccount: '  Family@Example.COM ' });
     assert.equal(store.get().trackedAccount, 'family@example.com');
     assert.equal(store.getPublicConfig().trackedAccount, 'family@example.com');
+    assert.equal(store.get().accountSelection, 'confirmed');
+    assert.equal(store.get().dataEpoch, 1);
 
     assert.throws(() => store.update({ trackedAccount: 'bad-email' }), /统计账号格式无效/);
 
     store.update({ trackedAccount: '' });
     assert.equal(store.get().trackedAccount, '');
+    assert.equal(store.get().accountSelection, 'confirmed');
+    assert.equal(store.get().dataEpoch, 2);
+
+    // 旧版无 accountSelection 字段的 config.json 自动迁移为 legacy（方案 B：不断连、仅提醒）
+    const legacyDir = makeTempDir('fu-acct-legacy-');
+    try {
+      writeFileSync(join(legacyDir, 'config.json'), JSON.stringify({
+        memberId: 'member-aaaa1111',
+        memberName: 'X',
+        nameCustomized: true,
+        familyToken: 'legacy-secret'
+      }), 'utf8');
+      const legacyStore = createConfigStore({ dataDir: legacyDir });
+      assert.equal(legacyStore.get().accountSelection, 'legacy');
+      assert.equal(legacyStore.getPublicConfig().accountSelection, 'legacy');
+    } finally {
+      rmSync(legacyDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
@@ -328,5 +352,137 @@ test('lan-store and validateGossipPayload preserve masked accountLabel and stay 
   } finally {
     store.close();
     rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('dataEpoch prevents stale Gossip buckets from bouncing back after account switch and preserves peer quotas', () => {
+  const dirA = makeTempDir('fu-epoch-a-');
+  const dirB = makeTempDir('fu-epoch-b-');
+  const storeA = createLanMeshStore({ dataDir: dirA });
+  const storeB = createLanMeshStore({ dataDir: dirB });
+  try {
+    const hSolo = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const hFamily = Date.UTC(2026, 6, 1, 11, 0, 0);
+    const now = hFamily + 60_000;
+
+    // 1. 节点 A 初始 epoch=0，同时上报独享号 hSolo + 家庭号 hFamily 和独享号更新的额度快照
+    storeA.upsertLocalMember(
+      { memberId: 'member-a', memberName: 'A', memberColor: '#ec4899', pluginVersion: '1.4.0', dataEpoch: 0 },
+      [
+        { hourMs: hSolo, source: 'app', modelId: 'gemini-hydrogen', requests: 20, success: 20, errors: 0, recorded: 0, retries: 0, inputTokens: 2000, cacheReadTokens: 0, outputTokens: 200, thinkingTokens: 0, costUsd: 0.2 },
+        { hourMs: hFamily, source: 'app', modelId: 'gemini-neon', requests: 5, success: 5, errors: 0, recorded: 0, retries: 0, inputTokens: 500, cacheReadTokens: 0, outputTokens: 50, thinkingTokens: 0, costUsd: 0.05 }
+      ],
+      now,
+      {
+        quotaSnapshots: [
+          { bucketId: 'gemini-weekly', poolKey: 'gemini', displayName: 'Gemini', window: 'weekly', remainingFraction: 0.99, resetTimeMs: now + 86400000, cycleStartMs: now - 3600000, observedAtMs: now + 5000 }
+        ]
+      }
+    );
+
+    // 2. 节点 B 同步了节点 A 的旧 epoch=0 数据，且节点 B 自己有 claude-weekly 快照
+    const snapA0 = validateGossipPayload(storeA.exportSnapshot());
+    assert.equal(snapA0.ok, true);
+    storeB.mergeGossip(snapA0.value);
+    assert.equal(storeB.exportSnapshot().buckets.length, 2);
+
+    storeA.mergeGossip(validateGossipPayload({
+      schemaVersion: 1,
+      members: [{ memberId: 'member-b', memberName: 'B', memberColor: '#3b82f6', pluginVersion: '1.4.0', dataEpoch: 0, updatedAtMs: now, lastSyncedAtMs: now }],
+      buckets: [],
+      quotaSnapshots: [
+        { bucketId: 'claude-weekly', poolKey: 'claude', displayName: 'Claude / GPT', window: 'weekly', remainingFraction: 0.6, resetTimeMs: now + 86400000, cycleStartMs: now - 3600000, observedAtMs: now }
+      ]
+    }).value);
+
+    // 3. 节点 A 切换到家庭组账号 -> epoch=1，replaceBuckets + replaceLocalQuotaPools
+    storeA.upsertLocalMember(
+      { memberId: 'member-a', memberName: 'A', memberColor: '#ec4899', pluginVersion: '1.4.0', dataEpoch: 1 },
+      [
+        { hourMs: hFamily, source: 'app', modelId: 'gemini-neon', requests: 5, success: 5, errors: 0, recorded: 0, retries: 0, inputTokens: 500, cacheReadTokens: 0, outputTokens: 50, thinkingTokens: 0, costUsd: 0.05 }
+      ],
+      now + 10_000,
+      {
+        replaceBuckets: true,
+        replaceLocalQuotaPools: true,
+        quotaSnapshots: [
+          { bucketId: 'gemini-weekly', poolKey: 'gemini', displayName: 'Gemini', window: 'weekly', remainingFraction: 0.72, resetTimeMs: now + 86400000, cycleStartMs: now - 3600000, observedAtMs: now - 60_000 }
+        ]
+      }
+    );
+
+    // 验证 A 本机独享额度 0.99 已被家庭额度 0.72 替换，且来自 B 的 claude-weekly 完整保留
+    const aQuotas = new Map(storeA.exportSnapshot().quotaSnapshots.map(q => [q.bucketId, q.remainingFraction]));
+    assert.equal(aQuotas.get('gemini-weekly'), 0.72);
+    assert.equal(aQuotas.get('claude-weekly'), 0.6);
+
+    // 4. 反向顺序压测：B 带着 A 的旧 epoch=0 hSolo 桶先同步给 A -> A 必须拒收！
+    const staleSnapFromB = validateGossipPayload(storeB.exportSnapshot());
+    assert.equal(staleSnapFromB.ok, true);
+    storeA.mergeGossip(staleSnapFromB.value);
+    const aBucketsAfterReverse = storeA.exportSnapshot().buckets.filter(b => b.memberId === 'member-a');
+    assert.equal(aBucketsAfterReverse.length, 1);
+    assert.equal(aBucketsAfterReverse[0].hourMs, hFamily);
+
+    // 5. A 的 epoch=1 快照同步给 B -> B 必须自动清除旧 epoch=0 的 hSolo 桶！
+    const snapA1 = validateGossipPayload(storeA.exportSnapshot());
+    assert.equal(snapA1.ok, true);
+    storeB.mergeGossip(snapA1.value);
+    const bBucketsForA = storeB.exportSnapshot().buckets.filter(b => b.memberId === 'member-a');
+    assert.equal(bBucketsForA.length, 1);
+    assert.equal(bBucketsForA[0].hourMs, hFamily);
+    assert.equal(bBucketsForA[0].dataEpoch, 1);
+  } finally {
+    storeA.close();
+    storeB.close();
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test('fresh install blocks LAN bind and sync until family account is selected when local accounts exist', async () => {
+  const root = makeTempDir('fu-gate-');
+  const ptDir = join(root, 'pt');
+  const dataDir = join(root, 'data');
+  mkdirSync(ptDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(ptDir, 'account-timeline.json'), JSON.stringify([
+    { email: 'family@example.com', sinceMs: 1000 },
+    { email: 'solo@example.com', sinceMs: 2000 }
+  ]), 'utf8');
+
+  const s = await startSidecarServer({
+    port: 0,
+    token: 't',
+    home: root,
+    powertoolsDataDir: ptDir,
+    pluginDataDir: dataDir,
+    enableScheduler: false,
+    enableLanUdp: false,
+    enableCdpInline: false,
+    lanBindHost: '127.0.0.1'
+  });
+
+  try {
+    await s.dispatchRpc('save-config', { syncMode: 'lan', familyToken: 'gate-secret-1', lanPeerPort: 0 });
+    assert.equal(s.lanNode, null);
+
+    const syncRes = await s.performSync();
+    assert.equal(syncRes.ok, false);
+    assert.match(syncRes.error, /家庭组共享账号/);
+
+    const famBefore = await s.dispatchRpc('family', { range: '24h' });
+    assert.equal(famBefore.configured, false);
+    assert.equal(famBefore.reason, 'account-not-selected');
+    assert.equal(famBefore.localAccountCount, 2);
+
+    await s.dispatchRpc('save-config', { trackedAccount: 'family@example.com' });
+    assert.ok(s.lanNode);
+
+    const famAfter = await s.dispatchRpc('family', { range: '24h' });
+    assert.equal(famAfter.configured, true);
+  } finally {
+    await s.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

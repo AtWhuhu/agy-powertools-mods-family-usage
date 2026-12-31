@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { maskAccountEmail } from '../lib/account-filter.mjs';
+import { listLocalAccounts, maskAccountEmail } from '../lib/account-filter.mjs';
 import {
   DAY_MS,
   HOUR_MS,
@@ -92,6 +92,10 @@ async function main() {
       console.error(JSON.stringify({ ok: false, error: '尚未配置家庭口令（FAMILY_TOKEN），请在右侧栏 Family Usage → 同步设置中填写' }));
       process.exit(1);
     }
+    if (cfg.accountSelection === 'unset' && typeof flags.account !== 'string' && listLocalAccounts({ powertoolsDataDir: ptDir }).length >= 1) {
+      console.error(JSON.stringify({ ok: false, error: '请先在同步设置中选择家庭组共享账号' }));
+      process.exit(1);
+    }
     const sinceMs = Date.now() - cfg.syncLookbackDays * DAY_MS;
     const usage = readPowertoolsUsage({ powertoolsDataDir: ptDir, nativeCacheDir: dataDir, sinceMs, trackedAccount });
     if (!usage.available) {
@@ -115,7 +119,8 @@ async function main() {
             memberName: cfg.memberName,
             memberColor: cfg.memberColor,
             pluginVersion: PLUGIN_VERSION,
-            accountLabel
+            accountLabel,
+            dataEpoch: cfg.dataEpoch || 0
           },
           buckets,
           now,
@@ -195,7 +200,8 @@ async function main() {
               memberName: cfg.memberName,
               memberColor: cfg.memberColor,
               pluginVersion: PLUGIN_VERSION,
-              accountLabel
+              accountLabel,
+              dataEpoch: cfg.dataEpoch || 0
             },
             buckets,
             now,

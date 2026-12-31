@@ -47,7 +47,8 @@ bash scripts/install.sh
 1. 在每台设备上安装插件后，重启或刷新 Antigravity。
 2. 为保护公共网络隐私，**新安装的插件默认不预置公开口令 `token`，也不会在 `0.0.0.0` 上监听任何局域网端口**。
 3. 第一位成员打开 **家庭组 → 同步设置**，点击 **生成随机口令**（或填写至少 6 位的专属自定义口令），点击 **复制口令** 并保存配置；其他家庭组成员填入**完全相同的口令**保存即可自动发现并互相同步！
-4. 旧版本已配置过 `token` 的用户升级后可继续平滑查看现有数据，但界面会显示弱口令安全提醒，且在更换为自定义强口令前强制禁用局域网直传热更新。
+4. **选定家庭组共享账号**：若本机 Powertools 记录到了账号，**新安装**需在 **同步设置 → 家庭组共享账号** 中选定哪一个是家庭组账号后才会开始广播与同步（未安装 Powertools、无本地账号记录时自动放行原生兜底）；老版本升级不断连，若检测到多账号会在顶部温和提醒。一台设备对应一个家庭组账号；两台设备登录同一账号可正常使用（各自只上报本机请求，不会重复计算）。
+5. 旧版本已配置过 `token` 的用户升级后可继续平滑查看现有数据，但界面会显示弱口令安全提醒，且在更换为自定义强口令前强制禁用局域网直传热更新。
 
 > **Windows 防火墙与路由器隔离提示**：
 > - 首次启用 P2P 时若弹出 Windows 防火墙提示，请勾选允许「专用网络」通信（`UDP 41234` / `TCP 18787`）。
@@ -139,7 +140,7 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
    - **Powertools 顶栏「家庭组」标签挂载**：只读本机 `DevToolsActivePort` 并通过严格校验的 `127.0.0.1` 回环 CDP 绑定（`Runtime.addBinding`）挂载纯 DOM 标签页与面板，零令牌暴露、不修改 React 内部子节点、不注入外部脚本。设置环境变量 `PTMOD_FU_DISABLE_INLINE=1` 可完全禁用。
    - 不注册 Hook，全部前端渲染使用安全 DOM API 与 `createElementNS`（无危险 HTML 注入或动态代码执行）。
 4. **网络范围、监听端口与成员共享数据**：
-   - **新装默认不监听**：新安装插件 `familyToken` 默认为空，不会绑定任何局域网端口，也不会发送任何广播/网络请求；直到用户主动填写自定义口令并保存配置后才会启动局域网监听。旧版已保存弱口令 `token` 的用户会收到明确安全提醒，且在更换为至少 6 位自定义强口令前强制禁用局域网直传更新。
+   - **新装默认不监听**：新安装插件 `familyToken` 默认为空，不会绑定任何局域网端口，也不会发送任何广播/网络请求；直到用户主动填写自定义口令（且在本机 Powertools 存在账号记录时先选定「家庭组共享账号」）并保存配置后才会启动局域网监听。老版本升级不断连（若本机检测到多个账号，仅在顶部提醒选择）；一台设备对应一个家庭组账号，多台设备登录同一账号时各自只上报本机请求，不会重复计算。旧版已保存弱口令 `token` 的用户会收到明确安全提醒，且在更换为至少 6 位自定义强口令前强制禁用局域网直传更新。
    - **局域网监听端口（`lan` / `both`，配置口令后监听 `0.0.0.0`）**：
      - UDP 发现：绑定 **`0.0.0.0:41234`**，组播 `239.255.77.77:41234`（`TTL=1`，限本地子网）+ 子网广播；信标仅含成员代号/颜色/端口/时间戳/组指纹及 **HMAC-SHA256 签名**，不广播明文口令。
      - TCP Gossip：绑定 **`0.0.0.0:18787`**（端口占用时自动回退随机端口），开放 `/lan/snapshot` 与 `/lan/gossip`（使用由口令派生的 **SHA-256 Bearer 令牌** 鉴权）；`/lan/bundle` **默认返回 `403` 关闭**，仅在用户显式开启「允许局域网直传热更新」且使用至少 6 位非默认自定义口令时才对外提供。
@@ -189,7 +190,7 @@ bash scripts/uninstall.sh --purge-data
 - **Private Write Scope**: Writes only to `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/` (`config.json`, `lan-mesh.sqlite`, `native-usage-cache.json`, `update-state.json`).
 - **UI & Components**: Registers 1 token-authenticated `127.0.0.1` Sidecar (listening on `ANTIGRAVITY_SIDECAR_WEB_PORT`) and 1 Skill (`skills/family-usage/SKILL.md`). Optionally mounts a pure-DOM tab into Powertools via loopback-only CDP (`PTMOD_FU_DISABLE_INLINE=1` disables it). Zero hooks, zero `innerHTML`/`eval`, zero keyring/OAuth/Refresh Token access.
 - **Network & Shared Data Disclosure**:
-  - **Fresh installs ship with an empty `familyToken` and bind NO LAN ports** until the user sets a custom token (recommended >= 6 chars; one-click random token generator built in).
+  - **Fresh installs ship with an empty `familyToken` and bind NO LAN ports** until the user sets a custom token (recommended >= 6 chars; one-click random token generator built in) and, when local Powertools accounts are present, explicitly selects which account belongs to the family group. Legacy upgrades stay connected (with a gentle banner when multiple local accounts are detected); one device maps to one family group account, and multiple devices on the same account only report their own local requests.
   - Once configured in `lan` / `both` mode, listens on **`0.0.0.0:41234`** (UDP multicast `239.255.77.77` `TTL=1` + broadcast HMAC-SHA256 beacons) and **`0.0.0.0:18787`** (TCP fallback random port, Bearer-auth `/lan/snapshot` and `/lan/gossip`).
   - **Shared fields between members**: anonymous member profile (`memberId`, `memberName`, `memberColor`, `pluginVersion`, `updatedAtMs`, plus opt-in `accountLabel` which is **OFF by default** and only shares a strictly validated masked label such as `ab***@example.com` when explicitly enabled by the user), hourly/10-minute aggregated usage buckets (`bucketStartMs`, `source`, `model`, request/success/error/retry counts, input/cacheRead/output tokens, estimated cost), and anonymized quota pool snapshots (`poolKey`, `window`, `remainingFraction`, `resetTimeMs`, `cycleStartMs`, `sampledAtMs`). Never shares paths, conversation IDs, error text, raw emails, or credentials.
   - Optional Hub mode contacts only the user-configured `Hub URL`.
