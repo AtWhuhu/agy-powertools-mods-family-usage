@@ -16,6 +16,7 @@ import {
 } from '../lib/aggregator.mjs';
 import { BASELINE_RATES, canonicalModelId, estimateRequestCost, modelDisplayName } from '../lib/pricing.mjs';
 import {
+  readPowertoolsDisabledAcpSourceIds,
   readPowertoolsExternalAcpOptions,
   readPowertoolsIncludeCli,
   readPowertoolsUsage,
@@ -439,6 +440,100 @@ test('readPowertoolsUsage merges external ACP caches following settings toggles 
     assert.equal(aliceRes.externalRecordCount, 1);
     assert.equal(aliceRes.records.filter(r => r.source === 'app').length, 1);
     assert.equal(aliceRes.records.filter(r => r.source === 'orca').length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('readPowertoolsUsage reads JSON-only main + CLI + external caches together and honors disabledAcpSourceIds', () => {
+  const home = mkdtempSync(join(tmpdir(), 'fu-json-v220-'));
+  try {
+    const ptDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+    const cliPtDir = join(home, '.gemini', 'antigravity-cli', 'plugin_data', 'agy-powertools');
+    const orcaHash = '283153e469b81df2';
+    const t3Hash = '99aa11bb22cc33dd';
+    const t1 = Date.UTC(2026, 11, 31, 1, 0, 0);
+    const t2 = Date.UTC(2026, 11, 31, 2, 0, 0);
+    const t3 = Date.UTC(2026, 11, 31, 3, 0, 0);
+
+    // 模拟 Powertools v2.20+ 纯 .json 缓存（无 .sqlite）：主目录 + CLI + external/
+    writeMockPowertoolsCaches(ptDir, {
+      archiveJson: [
+        { conversationId: 'app-c1', id: 'app-1', source: 'app', model: 'Gemini Neon', timestampMs: t1, inputTokens: 100, outputTokens: 20, status: 'success' }
+      ],
+      dbEventsJson: {
+        version: 4,
+        files: {
+          'app-c1.db': {
+            stamp: '1:1|',
+            events: [
+              { conversationId: 'app-c1', id: 'app-1', source: 'app', model: 'Gemini Neon', timestampMs: t1, inputTokens: 100, outputTokens: 20, status: 'success' },
+              { conversationId: 'app-c1', id: 'app-2', source: 'app', model: 'Gemini Neon', timestampMs: t2, inputTokens: 150, outputTokens: 30, status: 'success' }
+            ]
+          }
+        }
+      }
+    });
+    writeMockPowertoolsCaches(cliPtDir, {
+      dbEventsJson: {
+        version: 4,
+        files: {
+          'cli-c1.db': {
+            stamp: '2:2|',
+            events: [
+              { conversationId: 'cli-c1', id: 'cli-1', model: 'Gemini Neon', timestampMs: t2, inputTokens: 200, outputTokens: 40, status: 'success' }
+            ]
+          }
+        }
+      }
+    });
+    writeMockPowertoolsCaches(join(ptDir, 'external', orcaHash), {
+      dbEventsJson: {
+        version: 4,
+        files: {
+          'orca-c1.db': {
+            stamp: '3:3|',
+            events: [
+              { conversationId: 'orca-c1', id: 'orca-1', source: 'orca', model: 'Gemini Neon', timestampMs: t3, inputTokens: 300, outputTokens: 50, status: 'success' }
+            ]
+          }
+        }
+      }
+    });
+    writeMockPowertoolsCaches(join(ptDir, 'external', t3Hash), {
+      archiveJson: [
+        { conversationId: 't3-c1', id: 't3-1', source: 't3', model: 'Gemini Neon', timestampMs: t3, inputTokens: 400, outputTokens: 60, status: 'success' }
+      ]
+    });
+
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({
+      includeCliUsage: true,
+      includeExternalAcp: true
+    }));
+
+    // 即使 external/ 存在，主目录 usage-history-cache.json / db-events-cache.json 与 CLI JSON 缓存都不应被跳过
+    const merged = readPowertoolsUsage({ home, env: {}, rates: BASELINE_RATES, allowNativeFallback: false });
+    assert.equal(merged.available, true);
+    assert.equal(merged.source, 'json-merged');
+    assert.equal(merged.records.length, 5);
+    assert.equal(merged.records.filter(r => r.source === 'app').length, 2);
+    assert.equal(merged.cliRecordCount, 1);
+    assert.equal(merged.externalRecordCount, 2);
+    assert.equal(merged.records.filter(r => r.source === 'orca').length, 1);
+
+    // disabledAcpSourceIds 可精确跳过被禁用的 external/<hash>/ 目录
+    const disabledId = `acp-${orcaHash.slice(0, 12)}`;
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({
+      includeCliUsage: true,
+      includeExternalAcp: true,
+      disabledAcpSourceIds: [disabledId]
+    }));
+    assert.equal(readPowertoolsDisabledAcpSourceIds(ptDir).has(disabledId), true);
+    const filtered = readPowertoolsUsage({ home, env: {}, rates: BASELINE_RATES, allowNativeFallback: false });
+    assert.equal(filtered.records.length, 4);
+    assert.equal(filtered.externalRecordCount, 1);
+    assert.equal(filtered.records.filter(r => r.source === 'orca').length, 0);
+    assert.equal(filtered.records.filter(r => r.source === 't3').length, 1);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

@@ -120,17 +120,17 @@ node ~/.gemini/config/plugins/agy-powertools-mods-family-usage/scripts/cli.mjs f
 
 1. **只读读取的本地路径**：
    - Powertools 缓存（位于 `~/.gemini/antigravity/plugin_data/agy-powertools/`，优先读取）：
-     - `usage-history-cache.sqlite`（缺失时回退只读 `usage-history-cache.json`）
-     - `db-events-cache.sqlite`（与归档表合并去重，即时包含最新请求）
+     - `usage-history-cache.sqlite|json` 与 `db-events-cache.sqlite|json`（同时兼容旧版 SQLite 与新版 JSON 归档/实时缓存并合并去重）
      - `pricing.json`、`pricing-overrides.json`（缺失时回退至内置基准费率）
-     - `settings.json`（仅读取 `language`、`includeCliUsage` 与外部 ACP 开关字段 `includeExternalAcp` / `includeT3Acp` / `includeOrcaAcp` / `includeKettuAcp`）
-     - `~/.gemini/antigravity-cli/plugin_data/agy-powertools/*.sqlite`（仅在 Powertools「合并统计 Antigravity CLI 用量」开关开启时只读读取 `usage-history-cache.sqlite` 与 `db-events-cache.sqlite`）
-     - `external/<hash>/` 下的 `usage-history-cache.sqlite|json`、`db-events-cache.sqlite|json`（仅在 Powertools 对应的外部 ACP 开关开启时按来源只读合并；暂不跟随单个来源的 `disabledAcpSourceIds` 禁用列表）
+     - `settings.json`（仅读取 `language`、`includeCliUsage` 与外部 ACP 开关字段 `includeExternalAcp` / `includeT3Acp` / `includeOrcaAcp` / `includeKettuAcp` / `disabledAcpSourceIds`）
+     - `~/.gemini/antigravity-cli/plugin_data/agy-powertools/` 下的 `usage-history-cache.sqlite|json` 与 `db-events-cache.sqlite|json`（仅在 Powertools「合并统计 Antigravity CLI 用量」开关开启时只读合并）
+     - `external/<hash>/` 下的 `usage-history-cache.sqlite|json`、`db-events-cache.sqlite|json` 与 `discovered-acp-dirs.json`（仅在 Powertools 对应的外部 ACP 开关开启时按来源只读合并，并遵循 `disabledAcpSourceIds` 禁用列表）
      - `quota-snapshots.json`、`quota-samples.json`（仅提取匿名化的额度池剩余比例、重置时间与周期起点，彻底丢弃邮箱/昵称/头像/账号标识）
      - `account-timeline.json`（仅在用户主动配置 `trackedAccount` 时只读读取，用于在本机按切换时间线归属请求；记录自带 `accountEmail` 时优先采信，外部 ACP 来源若未检测到邮箱则不计入指定账号；完整邮箱仅存本机，绝不上传）
-   - Antigravity 原生会话库（仅当未安装 Powertools 或缓存为空时自动兜底，以 `immutable=1` 或临时只读副本打开，绝不写入原库）：
+   - Antigravity / Orca 原生会话库（仅当未安装 Powertools、缓存为空，或在开启 Orca 统计时补充尚未刷新到 Powertools 缓存的实时 Orca 会话，以 `immutable=1` 或临时只读副本打开，绝不写入原库）：
      - `~/.gemini/antigravity/conversations/*.db`
      - `~/.gemini/antigravity-cli/conversations/*.db`（若存在）
+     - Orca 会话目录（Windows `%APPDATA%\orca\agy-sessions\<32hex>\conversations\*.db`、macOS `~/Library/Application Support/orca/...`、Linux `~/.config/orca/...` 及旧版 `antigravity-chat/antigravity-acp`，支持 `ORCA_ANTIGRAVITY_DATA_DIR`）
 2. **仅写入的私有路径**（位于 `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/`）：
    - `config.json`（成员配置、同步模式、口令与同步状态；POSIX 下权限 `0600`）
    - `lan-mesh.sqlite`（局域网 P2P Gossip 接力缓存的脱敏小时桶）
@@ -188,7 +188,7 @@ bash scripts/uninstall.sh --purge-data
 **Family Usage for Powertools** (`agy-powertools-mods-family-usage`) is a zero-dependency Node.js 22+ companion plugin that aggregates anonymized hourly usage metrics (requests, tokens, cache hit rate, estimated cost, and shared 5h/weekly quota pool estimates) across family or small-team devices.
 
 - **Install**: Run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1` (Windows) or `bash scripts/install.sh` (macOS/Linux) to copy the plugin side-by-side into `~/.gemini/config/plugins/agy-powertools-mods-family-usage/`. Never modifies `agy-powertools/` or `app.asar`.
-- **Read-only Local Scope**: Reads Powertools caches under `~/.gemini/antigravity/plugin_data/agy-powertools/` read-only (stripping email/name/avatar/tier metadata), reads `~/.gemini/antigravity-cli/plugin_data/agy-powertools/*.sqlite` read-only when `includeCliUsage` is enabled, and reads `external/<hash>/` (`usage-history-cache.sqlite|json`, `db-events-cache.sqlite|json`) read-only per enabled external ACP toggle (`includeExternalAcp` / `includeT3Acp` / `includeOrcaAcp` / `includeKettuAcp`; per-source `disabledAcpSourceIds` is not followed). Also reads `account-timeline.json` read-only solely when the user configures local `trackedAccount` filtering (recorded `accountEmail` takes precedence; unattributed external ACP records stay excluded from account-filtered views, and raw emails stay strictly local and are never uploaded). If Powertools is absent or empty, falls back read-only to `~/.gemini/antigravity/conversations/*.db` (and CLI DBs) using `immutable=1` / temporary read-only copies.
+- **Read-only Local Scope**: Reads Powertools caches under `~/.gemini/antigravity/plugin_data/agy-powertools/` (`usage-history-cache.sqlite|json`, `db-events-cache.sqlite|json`) read-only (stripping email/name/avatar/tier metadata), reads `~/.gemini/antigravity-cli/plugin_data/agy-powertools/` (`*.sqlite|json`) read-only when `includeCliUsage` is enabled, and reads `external/<hash>/` (`usage-history-cache.sqlite|json`, `db-events-cache.sqlite|json`) read-only per enabled external ACP toggle (`includeExternalAcp` / `includeT3Acp` / `includeOrcaAcp` / `includeKettuAcp`, honoring `disabledAcpSourceIds`). Also reads `account-timeline.json` read-only solely when the user configures local `trackedAccount` filtering (recorded `accountEmail` takes precedence; unattributed external ACP records stay excluded from account-filtered views, and raw emails stay strictly local and are never uploaded). When Powertools is absent/empty, or when Orca is enabled to supplement un-flushed Orca sessions, reads `~/.gemini/antigravity/conversations/*.db`, CLI DBs, and Orca `agy-sessions/*/conversations/*.db` strictly read-only using `immutable=1` / temporary read-only copies.
 - **Private Write Scope**: Writes only to `~/.gemini/antigravity/plugin_data/agy-powertools-mods-family-usage/` (`config.json`, `lan-mesh.sqlite`, `native-usage-cache.json`, `update-state.json`).
 - **UI & Components**: Registers 1 token-authenticated `127.0.0.1` Sidecar (listening on `ANTIGRAVITY_SIDECAR_WEB_PORT`) and 1 Skill (`skills/family-usage/SKILL.md`). Optionally mounts a pure-DOM tab into Powertools via loopback-only CDP (`PTMOD_FU_DISABLE_INLINE=1` disables it). Zero hooks, zero `innerHTML`/`eval`, zero keyring/OAuth/Refresh Token access.
 - **Network & Shared Data Disclosure**:

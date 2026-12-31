@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createConfigStore, generateAnonymousName, generateRandomFamilyToken, isWeakDefaultToken } from '../lib/config-store.mjs';
 import { readNativeAntigravityUsage } from '../lib/native-usage-reader.mjs';
+import { getOrcaBaseDir } from '../lib/paths.mjs';
 import { readPowertoolsUsage } from '../lib/usage-reader.mjs';
 
 const { DatabaseSync } = process.getBuiltinModule?.('node:sqlite')
@@ -228,6 +229,117 @@ test('native Antigravity DB reader parses generations + checkpoints, caches incr
     assert.equal(preferred.records.length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readPowertoolsUsage supplements live Orca agy-sessions DBs without double-counting external cache', () => {
+  const home = mkdtempSync(join(tmpdir(), 'fu-orca-live-'));
+  try {
+    const ptDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+    const extDir = join(ptDir, 'external', '283153e469b81df2');
+    const cacheDir = join(home, 'cache');
+    const orcaBase = getOrcaBaseDir({ home, env: {} });
+    const orcaSessionConvDir = join(orcaBase, 'agy-sessions', '0123456789abcdef0123456789abcdef', 'conversations');
+    mkdirSync(ptDir, { recursive: true });
+    mkdirSync(extDir, { recursive: true });
+    mkdirSync(cacheDir, { recursive: true });
+
+    const now = Date.now();
+    // 写入包含 3 条记录（req-native-1, req-native-2, req-cp-1）的 Orca 原生会话库
+    seedNativeConversationDb(orcaSessionConvDir, 'orca-live-conv', now);
+
+    // 1. 无 Powertools 缓存与 settings.json 时，原生兜底自动纳入 Orca 记录
+    const nativeOnly = readPowertoolsUsage({
+      home,
+      env: {},
+      nativeCacheDir: cacheDir,
+      sinceMs: 0
+    });
+    assert.equal(nativeOnly.available, true);
+    assert.equal(nativeOnly.source, 'antigravity-native');
+    assert.equal(nativeOnly.externalRecordCount, 3);
+    assert.equal(nativeOnly.records.every(r => r.source === 'orca'), true);
+
+    // 2. 存在 Powertools 主缓存与滞后的 external/ 缓存（仅含 req-native-1），应实时补齐其余 2 条且不重复计算
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({ includeExternalAcp: true }));
+    writeFileSync(join(ptDir, 'usage-history-cache.json'), JSON.stringify([
+      {
+        conversationId: 'app-c1',
+        id: 'app-only-1',
+        source: 'app',
+        model: 'Gemini Neon (High)',
+        timestampMs: now - 30 * 60 * 1000,
+        inputTokens: 1000,
+        cacheReadTokens: 2000,
+        outputTokens: 300,
+        status: 'success'
+      }
+    ]));
+    writeFileSync(join(extDir, 'db-events-cache.json'), JSON.stringify({
+      version: 4,
+      files: {
+        'orca-live-conv.db': {
+          stamp: '1:1|',
+          events: [
+            {
+              conversationId: 'orca-live-conv',
+              id: 'req-native-1',
+              source: 'orca',
+              model: 'Gemini Neon (High)',
+              timestampMs: now - 20 * 60 * 1000,
+              inputTokens: 100_000,
+              cacheReadTokens: 900_000,
+              outputTokens: 50_000,
+              status: 'success',
+              retries: 2
+            }
+          ]
+        }
+      }
+    }));
+
+    const merged = readPowertoolsUsage({
+      home,
+      env: {},
+      nativeCacheDir: cacheDir,
+      sinceMs: 0
+    });
+    assert.equal(merged.available, true);
+    assert.equal(merged.source, 'json-merged');
+    assert.equal(merged.externalRecordCount, 3);
+    assert.equal(merged.records.length, 4);
+    assert.equal(merged.records.filter(r => r.source === 'app').length, 1);
+    assert.equal(merged.records.filter(r => r.source === 'orca').length, 3);
+
+    // 3. 配置 trackedAccount 时，无邮箱的实时 Orca 记录遵循 v1.5.3 归属规则不计入指定账号
+    writeFileSync(join(ptDir, 'account-timeline.json'), JSON.stringify([
+      { email: 'alice@example.com', sinceMs: now - 60 * 60 * 1000 }
+    ]));
+    const filteredAcct = readPowertoolsUsage({
+      home,
+      env: {},
+      trackedAccount: 'alice@example.com',
+      nativeCacheDir: cacheDir,
+      sinceMs: 0
+    });
+    assert.equal(filteredAcct.records.length, 1);
+    assert.equal(filteredAcct.externalRecordCount, 0);
+
+    // 4. 关闭 Powertools 外部 ACP/Orca 开关后，不再读取 Orca 缓存与原生会话库
+    writeFileSync(join(ptDir, 'settings.json'), JSON.stringify({
+      includeExternalAcp: false,
+      includeOrcaAcp: false
+    }));
+    const disabled = readPowertoolsUsage({
+      home,
+      env: {},
+      nativeCacheDir: cacheDir,
+      sinceMs: 0
+    });
+    assert.equal(disabled.externalRecordCount, 0);
+    assert.equal(disabled.records.length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
